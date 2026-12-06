@@ -142,3 +142,28 @@ def test_end_to_end_phone_to_pc(tmp_path):
         assert pc_items[0]["quantita"] == 17
     finally:
         proc.kill()
+
+
+# ---------- calendario ----------
+def test_calendar_helpers():
+    from medistock import cal
+    from datetime import date
+    assert cal.shift_month(2026, 12, 1) == (2027, 1) and cal.shift_month(2026, 1, -1) == (2025, 12)
+    assert cal.add_months(date(2026, 8, 31), 6) == date(2027, 2, 28)  # fine mese: nessun errore
+    assert cal.add_months(date(2026, 12, 6), 12) == date(2027, 12, 6)
+    w = cal.month_weeks(2026, 12)
+    assert w[0][:2] == [0, 1] and sum(1 for wk in w for d in wk if d) == 31  # 1 dic 2026 = martedì
+    assert cal.end_of_month(2028, 2) == date(2028, 2, 29)
+
+
+def test_expiries_by_day():
+    from medistock import cal
+    from datetime import date
+    db.add_item("A", quantita=1, scadenza="02/12/2026")
+    db.add_item("B", quantita=1, scadenza="15/12/2026")
+    db.add_item("C", quantita=1, scadenza="15/12/2026")
+    db.add_item("D", quantita=1, scadenza="20/01/2027")
+    e = cal.expiries_by_day(2026, 12, today=date(2026, 12, 6))
+    assert set(e) == {2, 15}
+    assert e[2]["status"] == "scaduto" and e[15]["status"] == "30gg" and len(e[15]["items"]) == 2
+    assert cal.status_of("2027-03-01", date(2026, 12, 6)) == "oltre"

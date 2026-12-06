@@ -6,6 +6,7 @@ App per **Windows (.exe)** e **Android (.apk)** per gestire farmaci e materiali 
 - Articoli: nome, categoria, lotto, quantità, scorta minima, scadenza (gg/mm/aaaa), ubicazione, note
 - **Carico / scarico** con motivo e operatore; storico movimenti (Windows) e giacenza mai negativa
 - Dashboard: scaduti, in scadenza entro 30/60 giorni, sotto scorta minima (evidenziati a colori)
+- **Calendario scadenze** (telefono e PC): giorni colorati per scaduto / entro 30 giorni / oltre, con elenco dei materiali del giorno; selettore data con scorciatoie (+6 mesi, +1 anno, +2, +3, fine mese) nell'inserimento
 - Ricerca per nome, lotto, ubicazione; filtro per categoria
 - Esportazione CSV per Excel (Windows)
 - Impostazioni: dati ambulatorio, responsabile, destinatari alert, server SMTP, email di prova

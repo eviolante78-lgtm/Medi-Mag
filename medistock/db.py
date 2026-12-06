@@ -115,6 +115,14 @@ def parse_date(text: Optional[str]) -> Optional[str]:
     raise ValueError(f"Data non valida: '{text}' (usa gg/mm/aaaa)")
 
 
+def parse_date_safe(text: Optional[str]) -> Optional[str]:
+    """Come parse_date ma restituisce None se il testo non è una data valida."""
+    try:
+        return parse_date(text)
+    except ValueError:
+        return None
+
+
 def fmt_date(iso: Optional[str]) -> str:
     if not iso:
         return ""
