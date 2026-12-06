@@ -16,6 +16,8 @@ android.minapi = 24
 android.archs = arm64-v8a, armeabi-v7a
 android.accept_sdk_license = True
 p4a.branch = v2024.01.21
+# SDK e build-tools stabili sono preparati dal workflow (vedi .github/workflows/build-android.yml)
+android.skip_update = True
 
 [buildozer]
 log_level = 2
