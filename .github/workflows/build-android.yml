@@ -16,7 +16,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - uses: actions/setup-java@v4
+      - uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: "17"
@@ -27,6 +27,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             git zip unzip autoconf automake libtool libtool-bin pkg-config cmake \
             zlib1g-dev libncurses-dev libffi-dev libssl-dev libltdl-dev build-essential ccache
+
+      - name: Prepara Android SDK con build-tools stabili
+        run: |
+          # Buildozer sceglie sempre l'ultima versione dei build-tools, anche se "rc" (candidata)
+          # e non scaricabile (es. 38.0.0rc1). Installiamo noi versioni stabili e disattiviamo
+          # l'aggiornamento automatico (android.skip_update in buildozer.spec).
+          SDK="$HOME/.buildozer/android/platform/android-sdk"
+          mkdir -p "$SDK"
+          if [ ! -x "$SDK/tools/bin/sdkmanager" ]; then
+            (cd "$SDK" && curl -fsSL -O https://dl.google.com/android/repository/commandlinetools-linux-6514223_latest.zip \
+              && unzip -q -o commandlinetools-linux-6514223_latest.zip)
+          fi
+          SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKM" --sdk_root="$SDK" --licenses > /dev/null || true
+          "$SDKM" --sdk_root="$SDK" "platform-tools" "build-tools;34.0.0" "platforms;android-34"
 
       - name: Cache di Buildozer e Android SDK/NDK
         uses: actions/cache@v4
