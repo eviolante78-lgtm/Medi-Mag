@@ -2,7 +2,9 @@
 import customtkinter as ctk
 from tkinter import ttk, messagebox, filedialog
 
-from medistock import __version__, db, sync
+from datetime import date
+
+from medistock import __version__, cal, db, sync
 from medistock.alerts import get_alerts, item_status
 from medistock.export import export_items_csv
 from medistock.mailer import send_alerts
@@ -10,6 +12,7 @@ from medistock.mailer import send_alerts
 ctk.set_appearance_mode("light")
 ctk.set_default_color_theme("blue")
 
+ST_COLOR = {"scaduto": "#fecaca", "30gg": "#fed7aa", "oltre": "#bfdbfe"}
 COLORS = {"SCADUTO": "#fecaca", "<30gg": "#fed7aa", "<60gg": "#fef08a", "SOTTO SCORTA": "#bfdbfe"}
 
 
@@ -33,7 +36,7 @@ class App(ctk.CTk):
         ctk.CTkLabel(side, text="MediStock", font=("Segoe UI", 24, "bold")).pack(pady=(24, 2))
         self.lbl_amb = ctk.CTkLabel(side, text="", font=("Segoe UI", 12), wraplength=170)
         self.lbl_amb.pack(pady=(0, 20))
-        for key, text in [("dash", "Dashboard"), ("mag", "Magazzino"), ("mov", "Movimenti")]:
+        for key, text in [("dash", "Dashboard"), ("mag", "Magazzino"), ("cal", "Calendario"), ("mov", "Movimenti")]:
             ctk.CTkButton(side, text=text, command=lambda k=key: self.show(k)).pack(pady=6, padx=20, fill="x")
         self.lbl_sync = ctk.CTkLabel(side, text="", font=("Segoe UI", 11), wraplength=170, text_color="#16a34a")
         self.lbl_sync.pack(side="bottom", pady=(0, 6))
@@ -42,9 +45,10 @@ class App(ctk.CTk):
 
         self.main = ctk.CTkFrame(self, fg_color="#f8fafc", corner_radius=0)
         self.main.pack(side="right", expand=True, fill="both")
-        self.pages = {k: ctk.CTkFrame(self.main, fg_color="transparent") for k in ("dash", "mag", "mov", "set")}
+        self.pages = {k: ctk.CTkFrame(self.main, fg_color="transparent") for k in ("dash", "mag", "cal", "mov", "set")}
         self._build_dash()
         self._build_mag()
+        self._build_cal()
         self._build_mov()
         self._build_settings()
 
@@ -54,7 +58,8 @@ class App(ctk.CTk):
         self.pages[name].pack(expand=True, fill="both", padx=20, pady=20)
         name_ = db.get_setting("nome_ambulatorio")
         self.lbl_amb.configure(text=name_ or "Ambulatorio")
-        {"dash": self.refresh_dash, "mag": self.refresh_table, "mov": self.refresh_mov}.get(name, lambda: None)()
+        {"dash": self.refresh_dash, "mag": self.refresh_table, "cal": self.refresh_cal,
+         "mov": self.refresh_mov}.get(name, lambda: None)()
 
     def _poll_sync(self):
         """Il server gira in un altro thread: la UI controlla ogni 2 s se è arrivato qualcosa dal telefono."""
@@ -178,6 +183,63 @@ class App(ctk.CTk):
         if path:
             n = export_items_csv(path)
             messagebox.showinfo("Esporta", f"Esportati {n} articoli in\n{path}")
+
+    # ---------- calendario ----------
+    def _build_cal(self):
+        f = self.pages["cal"]
+        t = date.today()
+        self.cal_y, self.cal_m, self.cal_sel = t.year, t.month, None
+        ctk.CTkLabel(f, text="Calendario scadenze", font=("Segoe UI", 26, "bold")).pack(anchor="w")
+        body = ctk.CTkFrame(f, fg_color="transparent")
+        body.pack(fill="both", expand=True, pady=10)
+        left = ctk.CTkFrame(body)
+        left.pack(side="left", fill="y", padx=(0, 16))
+        nav = ctk.CTkFrame(left, fg_color="transparent")
+        nav.pack(fill="x", padx=10, pady=10)
+        ctk.CTkButton(nav, text="<", width=40, fg_color="#475569", command=lambda: self._cal_shift(-1)).pack(side="left")
+        ctk.CTkButton(nav, text=">", width=40, fg_color="#475569", command=lambda: self._cal_shift(1)).pack(side="right")
+        self.cal_title = ctk.CTkLabel(nav, text="", font=("Segoe UI", 18, "bold"))
+        self.cal_title.pack(expand=True)
+        self.cal_grid = ctk.CTkFrame(left, fg_color="transparent")
+        self.cal_grid.pack(padx=10, pady=(0, 10))
+        leg = ctk.CTkFrame(left, fg_color="transparent")
+        leg.pack(fill="x", padx=10, pady=(0, 12))
+        for text, st in [("Scaduto", "scaduto"), ("Entro 30 gg", "30gg"), ("Oltre 30 gg", "oltre")]:
+            ctk.CTkLabel(leg, text=text, fg_color=ST_COLOR[st], text_color="#0f172a", corner_radius=6,
+                         width=90).pack(side="left", padx=3)
+        right = ctk.CTkFrame(body, fg_color="transparent")
+        right.pack(side="left", fill="both", expand=True)
+        self.cal_list_title = ctk.CTkLabel(right, text="", font=("Segoe UI", 16, "bold"))
+        self.cal_list_title.pack(anchor="w")
+        self.cal_list = ctk.CTkTextbox(right, font=("Consolas", 13))
+        self.cal_list.pack(fill="both", expand=True, pady=6)
+
+    def _cal_shift(self, n):
+        self.cal_y, self.cal_m = cal.shift_month(self.cal_y, self.cal_m, n)
+        self.cal_sel = None
+        self.refresh_cal()
+
+    def _cal_pick(self, day):
+        self.cal_sel = None if self.cal_sel == day else day
+        self.refresh_cal()
+
+    def refresh_cal(self):
+        data = cal.expiries_by_day(self.cal_y, self.cal_m)
+        self.cal_title.configure(text=f"{cal.MESI[self.cal_m - 1]} {self.cal_y}")
+        build_month_grid(self.cal_grid, self.cal_y, self.cal_m, self._cal_pick,
+                         {d: v["status"] for d, v in data.items()}, self.cal_sel)
+        if self.cal_sel:
+            items = data.get(self.cal_sel, {}).get("items", [])
+            self.cal_list_title.configure(text=f"Scadono il {self.cal_sel:02d}/{self.cal_m:02d}/{self.cal_y}")
+        else:
+            items = [it for d in sorted(data) for it in data[d]["items"]]
+            self.cal_list_title.configure(text=f"Scadenze di {cal.MESI[self.cal_m - 1].lower()} ({len(items)})")
+        txt = "".join(f"• {it['nome']}  lotto {it['lotto'] or '-'}  qta {it['quantita']}  scad. {db.fmt_date(it['scadenza'])}\n"
+                      for it in items) or "Nessuna scadenza."
+        self.cal_list.configure(state="normal")
+        self.cal_list.delete("1.0", "end")
+        self.cal_list.insert("1.0", txt)
+        self.cal_list.configure(state="disabled")
 
     # ---------- movimenti ----------
     def _build_mov(self):
@@ -303,6 +365,71 @@ class App(ctk.CTk):
         (messagebox.showinfo if ok else messagebox.showerror)("Email", msg)
 
 
+def build_month_grid(parent, year, month, on_day, marks=None, selected=None):
+    """Disegna il mese (lunedì primo) in 'parent'. marks = {giorno: stato}."""
+    marks = marks or {}
+    for w in parent.winfo_children():
+        w.destroy()
+    for c, name in enumerate(cal.GIORNI):
+        ctk.CTkLabel(parent, text=name, width=52, text_color="#64748b").grid(row=0, column=c, padx=2, pady=2)
+    today = date.today()
+    for r, week in enumerate(cal.month_weeks(year, month), start=1):
+        for c, d in enumerate(week):
+            if not d:
+                continue
+            bold = (year, month, d) == (today.year, today.month, today.day) or d in marks
+            bg = "#0f172a" if d == selected else ST_COLOR.get(marks.get(d), "#ffffff")
+            fg = "#ffffff" if d == selected else "#0f172a"
+            ctk.CTkButton(parent, text=str(d), width=52, height=40, fg_color=bg, hover_color="#cbd5e1",
+                          text_color=fg, border_width=1, border_color="#e2e8f0",
+                          font=("Segoe UI", 14, "bold" if bold else "normal"),
+                          command=lambda d=d: on_day(d)).grid(row=r, column=c, padx=2, pady=2)
+
+
+class DatePicker(ctk.CTkToplevel):
+    """Finestra con calendario e scorciatoie. on_pick riceve la data in gg/mm/aaaa."""
+
+    def __init__(self, parent, initial_iso, on_pick):
+        super().__init__(parent)
+        self.title("Scegli la scadenza")
+        self.transient(parent)
+        self.on_pick = on_pick
+        try:
+            start = date.fromisoformat(initial_iso) if initial_iso else date.today()
+        except ValueError:
+            start = date.today()
+        self.y, self.m = start.year, start.month
+        nav = ctk.CTkFrame(self, fg_color="transparent")
+        nav.pack(fill="x", padx=12, pady=(12, 4))
+        ctk.CTkButton(nav, text="<", width=40, fg_color="#475569", command=lambda: self._shift(-1)).pack(side="left")
+        ctk.CTkButton(nav, text=">", width=40, fg_color="#475569", command=lambda: self._shift(1)).pack(side="right")
+        self.title_lbl = ctk.CTkLabel(nav, text="", font=("Segoe UI", 16, "bold"))
+        self.title_lbl.pack(expand=True)
+        self.grid_frame = ctk.CTkFrame(self, fg_color="transparent")
+        self.grid_frame.pack(padx=12, pady=4)
+        chips = ctk.CTkFrame(self, fg_color="transparent")
+        chips.pack(pady=(4, 12))
+        for text, n in cal.SCORCIATOIE:
+            ctk.CTkButton(chips, text=text, width=80, fg_color="#7c3aed",
+                          command=lambda n=n: self._choose(cal.add_months(date.today(), n))).pack(side="left", padx=3)
+        ctk.CTkButton(self, text="Fine del mese mostrato", fg_color="#475569",
+                      command=lambda: self._choose(cal.end_of_month(self.y, self.m))).pack(pady=(0, 12))
+        self._draw()
+        self.after(150, self.grab_set)
+
+    def _shift(self, n):
+        self.y, self.m = cal.shift_month(self.y, self.m, n)
+        self._draw()
+
+    def _draw(self):
+        self.title_lbl.configure(text=f"{cal.MESI[self.m - 1]} {self.y}")
+        build_month_grid(self.grid_frame, self.y, self.m, lambda d: self._choose(date(self.y, self.m, d)))
+
+    def _choose(self, d):
+        self.on_pick(d.strftime("%d/%m/%Y"))
+        self.destroy()
+
+
 class _Dialog(ctk.CTkToplevel):
     def __init__(self, parent, title, size):
         super().__init__(parent)
@@ -319,6 +446,14 @@ class _Dialog(ctk.CTkToplevel):
 
 
 class ItemDialog(_Dialog):
+    def row_date(self, label, var):
+        ctk.CTkLabel(self, text=label).pack(anchor="w", padx=30, pady=(8, 0))
+        r = ctk.CTkFrame(self, fg_color="transparent")
+        r.pack(padx=30, anchor="w")
+        ctk.CTkEntry(r, textvariable=var, width=250).pack(side="left")
+        ctk.CTkButton(r, text="Calendario", width=82, fg_color="#7c3aed",
+                      command=lambda: DatePicker(self, db.parse_date_safe(var.get()), var.set)).pack(side="left", padx=(8, 0))
+
     FIELDS = [("Nome *", "nome"), ("Categoria", "categoria"), ("Lotto", "lotto"), ("Quantità", "quantita"),
               ("Scorta minima", "scorta_minima"), ("Scadenza (gg/mm/aaaa)", "scadenza"),
               ("Ubicazione (es. Armadio A, ripiano 2)", "ubicazione"), ("Note", "note")]
@@ -334,7 +469,10 @@ class ItemDialog(_Dialog):
                 val = db.fmt_date(val)
             v = ctk.StringVar(value=str(val))
             self.vars[key] = v
-            self.row(label, v, db.CATEGORIE if key == "categoria" else None)
+            if key == "scadenza":
+                self.row_date(label, v)
+            else:
+                self.row(label, v, db.CATEGORIE if key == "categoria" else None)
         ctk.CTkButton(self, text="Salva", command=self.save).pack(pady=(20, 6))
         if item_id:
             ctk.CTkButton(self, text="Elimina articolo", fg_color="#ef4444", hover_color="#dc2626",

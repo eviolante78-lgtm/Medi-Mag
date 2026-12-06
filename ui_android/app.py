@@ -17,11 +17,14 @@ from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 from kivy.utils import get_color_from_hex as hexc
 
-from medistock import __version__, db, sync
+from datetime import date
+
+from medistock import __version__, cal, db, sync
 from medistock.alerts import get_alerts, item_status
 
 Window.softinput_mode = "below_target"
 BG, CARD, PRIMARY, DARK = "#f1f5f9", "#ffffff", "#2563eb", "#0f172a"
+ST_COLOR = {"scaduto": "#fecaca", "30gg": "#fed7aa", "oltre": "#bfdbfe"}
 FLAG_COLOR = {"SCADUTO": "#fecaca", "<30gg": "#fed7aa", "<60gg": "#fef08a", "SOTTO SCORTA": "#bfdbfe"}
 
 
@@ -33,7 +36,8 @@ def btn(text, cb, color=PRIMARY, h=48, **kw):
 
 
 def label(text, size=15, bold=False, color=DARK, h=None, **kw):
-    lb = Label(text=text, font_size=sp(size), bold=bold, color=hexc(color), halign="left", valign="middle", **kw)
+    kw.setdefault("halign", "left")
+    lb = Label(text=text, font_size=sp(size), bold=bold, color=hexc(color), valign="middle", **kw)
     lb.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
     if h:
         lb.size_hint_y = None
@@ -67,6 +71,81 @@ def info(title, msg):
     p.open()
 
 
+def month_grid(year, month, on_day, marks=None, selected=None, head_color="#64748b"):
+    """Griglia mensile (lunedì primo). marks = {giorno: stato}; on_day(giorno) al tocco."""
+    marks = marks or {}
+    box = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(2))
+    head = GridLayout(cols=7, size_hint_y=None, height=dp(24))
+    for g_ in cal.GIORNI:
+        head.add_widget(label(g_, 12, color=head_color, halign="center"))
+    box.add_widget(head)
+    weeks = cal.month_weeks(year, month)
+    today = date.today()
+    for wk in weeks:
+        row = GridLayout(cols=7, size_hint_y=None, height=dp(44), spacing=dp(2))
+        for d in wk:
+            if not d:
+                row.add_widget(Label())
+                continue
+            is_today = (year, month, d) == (today.year, today.month, today.day)
+            bg = "#0f172a" if d == selected else ST_COLOR.get(marks.get(d), "#ffffff")
+            fg = "#ffffff" if d == selected else DARK
+            b = Button(text=f"[b]{d}[/b]" if (is_today or d in marks) else str(d), markup=True, font_size=sp(15),
+                       background_normal="", background_color=hexc(bg), color=hexc(fg))
+            b.bind(on_release=lambda _w, d=d: on_day(d))
+            row.add_widget(b)
+        box.add_widget(row)
+    box.height = dp(26) + len(weeks) * dp(46)
+    return box
+
+
+def nav_header(year, month, on_shift, color=DARK):
+    row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+    row.add_widget(btn("<", lambda: on_shift(-1), "#475569", 44, size_hint_x=None, width=dp(52)))
+    row.add_widget(label(f"{cal.MESI[month - 1]} {year}", 17, True, color=color, halign="center"))
+    row.add_widget(btn(">", lambda: on_shift(1), "#475569", 44, size_hint_x=None, width=dp(52)))
+    return row
+
+
+def pick_date(initial_iso, on_pick):
+    """Popup con calendario e scorciatoie (+6 mesi, +1 anno...). on_pick riceve la data in gg/mm/aaaa."""
+    try:
+        start = date.fromisoformat(initial_iso) if initial_iso else date.today()
+    except ValueError:
+        start = date.today()
+    st = {"y": start.year, "m": start.month}
+    box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
+    holder = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+    p = Popup(title="Scegli la scadenza", content=box, size_hint=(0.96, 0.9))
+
+    def choose(d):
+        on_pick(date(d.year, d.month, d.day).strftime("%d/%m/%Y"))
+        p.dismiss()
+
+    def shift(n):
+        st["y"], st["m"] = cal.shift_month(st["y"], st["m"], n)
+        draw()
+
+    def draw():
+        holder.clear_widgets()
+        grid = month_grid(st["y"], st["m"], lambda d: choose(date(st["y"], st["m"], d)), head_color="#cbd5e1")
+        holder.add_widget(nav_header(st["y"], st["m"], shift, color="#ffffff"))
+        holder.add_widget(grid)
+        holder.height = dp(44) + dp(4) + grid.height
+
+    draw()
+    box.add_widget(holder)
+    box.add_widget(Label())  # spazio elastico sotto il calendario
+    chips = GridLayout(cols=4, size_hint_y=None, height=dp(44), spacing=dp(4))
+    for text, n in cal.SCORCIATOIE:
+        chips.add_widget(btn(text, lambda n=n: choose(cal.add_months(date.today(), n)), "#7c3aed", 44))
+    box.add_widget(chips)
+    box.add_widget(btn("Fine mese (a fine " + cal.MESI[st["m"] - 1].lower() + ")",
+                       lambda: choose(cal.end_of_month(st["y"], st["m"])), "#475569"))
+    box.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
+    p.open()
+
+
 class MediStockApp(App):
     title = "MediStock"
 
@@ -81,7 +160,8 @@ class MediStockApp(App):
         self.body = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8))
         root.add_widget(self.body)
         nav = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(2))
-        for name, fn in [("Dashboard", self.show_dash), ("Magazzino", self.show_mag), ("Impostazioni", self.show_settings)]:
+        for name, fn in [("Dashboard", self.show_dash), ("Magazzino", self.show_mag),
+                         ("Calendario", self.show_cal), ("Impostazioni", self.show_settings)]:
             nav.add_widget(btn(name, fn, DARK, 54))
         root.add_widget(nav)
         self.search_text, self.cat = "", "Tutti"
@@ -128,6 +208,33 @@ class MediStockApp(App):
 
     def _amb_name(self):
         return db.get_setting("nome_ambulatorio") or "MediStock"
+
+    # ---------- calendario ----------
+    def show_cal(self, year=None, month=None, day=None):
+        t = date.today()
+        self.cal_ym = (year or t.year, month or t.month)
+        y, m = self.cal_ym
+        data = cal.expiries_by_day(y, m)
+        sv, g = self._scroll()
+        g.add_widget(nav_header(y, m, lambda n: self.show_cal(*cal.shift_month(y, m, n))))
+        g.add_widget(month_grid(y, m, lambda d: self.show_cal(y, m, d), {d: v["status"] for d, v in data.items()}, day))
+        leg = BoxLayout(size_hint_y=None, height=dp(24), spacing=dp(6))
+        for text, st in [("Scaduto", "scaduto"), ("Entro 30 gg", "30gg"), ("Oltre 30 gg", "oltre")]:
+            c = Card(color=ST_COLOR[st], padding=(dp(6), 0))
+            c.add_widget(label(text, 12))
+            leg.add_widget(c)
+        g.add_widget(leg)
+        if day:
+            items = data.get(day, {}).get("items", [])
+            g.add_widget(label(f"Scadono il {day:02d}/{m:02d}/{y}", 14, True, h=30))
+        else:
+            items = [it for d in sorted(data) for it in data[d]["items"]]
+            g.add_widget(label(f"Scadenze di {cal.MESI[m - 1].lower()} ({len(items)})", 14, True, h=30))
+        for it in items:
+            g.add_widget(self._item_card(it, compact=True))
+        if not items:
+            g.add_widget(label("Nessuna scadenza.", 14, h=30))
+        self._set("Calendario scadenze", sv)
 
     # ---------- magazzino ----------
     def show_mag(self):
@@ -256,7 +363,15 @@ class MediStockApp(App):
             if key == "scadenza":
                 val = db.fmt_date(val)
             ins[key] = field(val if val is not None else "", input_filter="int" if key == "quantita" else None)
-            g.add_widget(ins[key])
+            if key == "scadenza":
+                row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+                row.add_widget(ins[key])
+                row.add_widget(btn("Calendario", lambda: pick_date(db.parse_date_safe(ins["scadenza"].text),
+                                                                   lambda v: setattr(ins["scadenza"], "text", v)),
+                                   "#7c3aed", 44, size_hint_x=None, width=dp(110)))
+                g.add_widget(row)
+            else:
+                g.add_widget(ins[key])
         g.add_widget(label("Categoria", 13, h=22))
         cat = Spinner(text=it.get("categoria", "Farmaco"), values=db.CATEGORIE, size_hint_y=None, height=dp(44))
         g.add_widget(cat)
