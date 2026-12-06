@@ -1,2 +1,2 @@
-customtkinter
-kivy
+# Dipendenze per l'app Windows / sviluppo desktop
+customtkinter>=5.2

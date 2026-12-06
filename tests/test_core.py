@@ -1,0 +1,144 @@
+import os
+import tempfile
+from datetime import date, timedelta
+
+import pytest
+
+os.environ["MEDISTOCK_HOME"] = tempfile.mkdtemp()
+
+from medistock import db, alerts, mailer, export  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def fresh_db():
+    p = db.db_path()
+    if p.exists():
+        p.unlink()
+    db.init_db()
+
+
+def iso(days):
+    return (date.today() + timedelta(days=days)).isoformat()
+
+
+def test_add_and_search():
+    db.add_item("Tachipirina 500", "Farmaco", "L1", 10, 5, "31/12/2030", "Armadio A")
+    assert db.get_items("tachi")[0]["scadenza"] == "2030-12-31"
+    assert db.get_items("armadio")[0]["nome"] == "Tachipirina 500"
+    assert db.get_items(categoria="Disinfettante") == []
+
+
+def test_validation():
+    with pytest.raises(ValueError):
+        db.add_item("", quantita=1)
+    with pytest.raises(ValueError):
+        db.add_item("X", quantita="abc")
+    with pytest.raises(ValueError):
+        db.add_item("X", scadenza="32/13/2030")
+    with pytest.raises(ValueError):
+        db.add_item("X", quantita=-1)
+
+
+def test_movements_and_no_negative_stock():
+    i = db.add_item("Garze", quantita=10, scorta_minima=2)
+    assert db.move_stock(i, -4, "uso ambulatorio") == 6
+    assert db.move_stock(i, 20) == 26
+    with pytest.raises(ValueError):
+        db.move_stock(i, -100)
+    assert db.get_item(i)["quantita"] == 26
+    assert len(db.get_movements(i)) == 3  # carico iniziale + 2
+
+
+def test_alert_classification():
+    db.add_item("scaduto", quantita=10, scadenza=iso(-1))
+    db.add_item("tra10", quantita=10, scadenza=iso(10))
+    db.add_item("tra45", quantita=10, scadenza=iso(45))
+    db.add_item("ok", quantita=10, scadenza=iso(200))
+    db.add_item("senza_scadenza_scorta_bassa", quantita=1, scorta_minima=5)
+    a = alerts.get_alerts()
+    assert [x["nome"] for x in a["scaduti"]] == ["scaduto"]
+    assert [x["nome"] for x in a["30gg"]] == ["tra10"]
+    assert [x["nome"] for x in a["60gg"]] == ["tra45"]
+    # regressione: articolo senza scadenza deve comparire comunque sotto scorta
+    assert [x["nome"] for x in a["sotto_scorta"]] == ["senza_scadenza_scorta_bassa"]
+
+
+def test_email_body_and_missing_config():
+    db.add_item("scaduto", quantita=1, scadenza=iso(-3))
+    body = mailer.build_email_body(alerts.get_alerts(), db.get_all_settings())
+    assert "SCADUTI (1)" in body
+    assert mailer.send_alerts()[0] is False  # nessun destinatario
+    db.set_alert_emails(["a@b.it"])
+    assert "SMTP" in mailer.send_alerts()[1]
+
+
+def test_update_logs_adjustment_and_csv(tmp_path):
+    i = db.add_item("Cerotti", quantita=5)
+    db.update_item(i, "Cerotti", "Materiale Sanitario", "", 8, 2, "", "", "")
+    assert db.get_movements(i)[0]["delta"] == 3
+    n = export.export_items_csv(str(tmp_path / "x.csv"))
+    assert n == 1 and "Cerotti" in (tmp_path / "x.csv").read_text(encoding="utf-8-sig")
+
+
+def test_delete_cascades_movements():
+    i = db.add_item("Y", quantita=3)
+    db.delete_item(i)
+    assert db.get_movements() == []
+
+
+# ---------- sincronizzazione ----------
+import json  # noqa: E402
+import subprocess  # noqa: E402
+import sys  # noqa: E402
+import time  # noqa: E402
+import urllib.request  # noqa: E402
+
+
+def test_apply_push_is_idempotent():
+    payload = {"items": [{"uid": "u1", "nome": "Aspirina", "categoria": "Farmaco", "lotto": "L", "scorta_minima": 2,
+                          "scadenza": "2030-01-01", "ubicazione": "", "note": ""}],
+               "movimenti": [{"uid": "m1", "item_uid": "u1", "delta": 10, "motivo": "Carico iniziale", "operatore": "x"},
+                             {"uid": "m2", "item_uid": "u1", "delta": -3, "motivo": "uso", "operatore": "x"}]}
+    assert db.apply_push(payload)["movimenti"] == 2
+    assert db.apply_push(payload)["movimenti"] == 0  # ritrasmissione: nessun doppio conteggio
+    assert db.get_items()[0]["quantita"] == 7
+
+
+def test_end_to_end_phone_to_pc(tmp_path):
+    """Un 'PC' reale in un processo separato, il 'telefono' in questo processo."""
+    from medistock import sync
+    pc_home = tmp_path / "pc"
+    port = 18765
+    code = ("from medistock import db, sync; db.init_db(); db.set_setting('sync_token','TEST-CODE'); "
+            f"sync.start_server({port}); import time; time.sleep(30)")
+    proc = subprocess.Popen([sys.executable, "-c", code],
+                            env={**os.environ, "MEDISTOCK_HOME": str(pc_home), "PYTHONPATH": os.getcwd()})
+    try:
+        for _ in range(50):
+            try:
+                urllib.request.urlopen(f"http://127.0.0.1:{port}/ping", timeout=1)
+            except urllib.error.HTTPError:
+                break  # 403 = server attivo
+            except Exception:
+                time.sleep(0.1)
+        db.set_setting("sync_url", f"127.0.0.1:{port}")
+        db.set_setting("sync_code", "WRONG")
+        db.add_item("Garze", quantita=20, scadenza="01/06/2030")
+        with pytest.raises(RuntimeError, match="Codice errato"):
+            sync.push_to_pc()
+        assert db.pending_count() > 0
+        db.set_setting("sync_code", "test-code")  # case-insensitive
+        i = db.get_items()[0]["id"]
+        db.move_stock(i, -5, "uso")
+        assert "1 nuovi articoli" in sync.push_to_pc()
+        assert db.pending_count() == 0 and db.get_items()[0]["quantita"] == 15
+        # il PC ora ha l'articolo con la giacenza giusta
+        r = urllib.request.Request(f"http://127.0.0.1:{port}/sync", data=b'{}', headers={"X-Code": "TEST-CODE"})
+        pc_items = json.loads(urllib.request.urlopen(r).read())["items"]
+        assert pc_items[0]["nome"] == "Garze" and pc_items[0]["quantita"] == 15
+        db.move_stock(i, 2, "reso")
+        sync.push_to_pc()
+        pc_items = json.loads(urllib.request.urlopen(r).read())["items"]
+        assert pc_items[0]["quantita"] == 17
+    finally:
+        proc.kill()

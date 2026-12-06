@@ -1,41 +1,57 @@
+# MediStock - Gestione magazzino ambulatorio
 
-# MediStock - Gestione Magazzino Ambulatorio Medico
-v1.0.0 - Windows EXE + Android APK
+App per **Windows (.exe)** e **Android (.apk)** per gestire farmaci e materiali di un ambulatorio.
+
+## Funzioni
+- Articoli: nome, categoria, lotto, quantità, scorta minima, scadenza (gg/mm/aaaa), ubicazione, note
+- **Carico / scarico** con motivo e operatore; storico movimenti (Windows) e giacenza mai negativa
+- Dashboard: scaduti, in scadenza entro 30/60 giorni, sotto scorta minima (evidenziati a colori)
+- Ricerca per nome, lotto, ubicazione; filtro per categoria
+- Esportazione CSV per Excel (Windows)
+- Impostazioni: dati ambulatorio, responsabile, destinatari alert, server SMTP, email di prova
+- Email di alert giornaliera dal PC (attività pianificata)
+- App Android semplificata: inserimento materiale e scadenze, invio al PC
+
+I dati restano **solo sul dispositivo** (SQLite): Windows in `%APPDATA%\MediStock`, Android nello spazio privato dell'app.
+
+## Sincronizzazione telefono -> PC
+Il telefono serve per inserire materiale e scadenze; il PC è il "centro" (storico, export, email).
+1. Sul PC apri MediStock > Impostazioni > **Sincronizzazione**: vedi *indirizzo* e *codice*.
+2. Sul telefono (stesso Wi-Fi) apri Impostazioni, inserisci indirizzo e codice, tocca "Salva e verifica".
+3. Finito l'inserimento, in Magazzino tocca **Invia al PC**. Il PC riceve nuovi articoli e movimenti e restituisce l'elenco aggiornato.
+
+L'invio è sicuro da ripetere (nessun doppio conteggio). Le email di alert partono solo dal PC. Se elimini un articolo sul PC sparisce dal telefono al prossimo invio; l'eliminazione fatta sul telefono non viene propagata al PC.
 
 ## Struttura
-/medistock
-  database.py -> SQLite, tabelle items + settings
-  email_alerts.py -> controllo scadenze <60gg, <30gg, scaduti + scorta minima
-  windows/main_windows.py -> UI Windows con CustomTkinter, unico pulsante Impostazioni in sidebar
-  android/main_android.py -> UI Kivy per APK
-  medistock.db -> database locale (auto-creato)
+```
+medistock/     core condiviso (db, alert, email, export)
+ui_windows/    interfaccia CustomTkinter
+ui_android/    interfaccia Kivy
+main.py        ingresso unico (Android/Windows; --alert = invia solo l'email)
+buildozer.spec configurazione APK
+tests/         test del core
+```
 
-## Funzioni implementate
-- Farmaci e materiali con: nome, categoria, lotto, quantità, scorta minima, scadenza
-- Dashboard con KPI
-- Magazzino con ricerca e filtro categoria
-- Alert per scadenza e scorta minima
-- Impostazioni (UNICO PULSANTE):
-  - Nome, Indirizzo, Telefono, Mail ambulatorio
-  - Nominativo addetto gestione
-  - Mail multiple alert (lista aggiungi/rimuovi)
-  - SMTP config per invio reale
-  - Versione programma
-  - Test invio email
+## Scaricare EXE e APK (GitHub Actions)
+- **Actions → Build Windows EXE → Run workflow** → scarica `MediStock-Windows` (contiene `MediStock.exe`)
+- **Actions → Build Android APK → Run workflow** → scarica `MediStock-Android` (APK debug)
+- Creando un tag `v1.1.0` i file vengono allegati anche alla Release.
 
-## Windows - Crea EXE
-pip install -r requirements.txt
-pip install pyinstaller
-pyinstaller --onefile --windowed --name MediStock windows/main_windows.py
+Per installare l'APK sul telefono: abilita "Installa app sconosciute" per il browser/file manager.
 
-## Android - Crea APK
-cd android
-buildozer android debug
-# APK in bin/
+## Build in locale
+```
+pip install -r requirements-dev.txt
+python main.py                      # avvio da codice
+pyinstaller --onefile --windowed --name MediStock --collect-all customtkinter main.py
+```
+Android (Linux/WSL): `pip install buildozer && buildozer android debug` → APK in `bin/`.
 
-## Email automatiche
-Il file email_alerts.py può essere schedulato con Task Scheduler Windows o cron Android per invio giornaliero.
-Configura SMTP nelle Impostazioni (es. Gmail: smtp.gmail.com, 587).
+## Email di alert
+In Impostazioni inserisci destinatari e SMTP (Gmail: `smtp.gmail.com`, porta 587, **password per le app**).
+Su Windows esegui `installa_alert_giornaliero.bat` (accanto a `MediStock.exe`) per l'invio ogni giorno alle 07:00.
+Il telefono non invia email: gestisce tutto il PC.
 
-## Nota
-Il progetto è pronto, non carica immagini esterne.
+## Note di sicurezza
+La password SMTP è salvata in chiaro nel database locale: usa un account/password per le app dedicati agli alert.
+La sincronizzazione avviene in rete locale con un codice di abbinamento, senza cloud; il traffico non è cifrato (HTTP), quindi usa un Wi-Fi fidato.
