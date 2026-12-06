@@ -267,58 +267,73 @@ class App(ctk.CTk):
         scroll.pack(fill="both", expand=True, pady=10)
         s = db.get_all_settings()
         self.set_vars = {}
+        # Ritmo verticale: tra argomenti 24 px, tra gruppi di una sezione 16 px, tra voci 8 px,
+        # tra etichetta e campo 2 px.
+        GAP_SECTION, GAP_GROUP, GAP_ITEM, GAP_LABEL, INNER = 24, 16, 8, 2, 16
 
         def section(title):
             box = ctk.CTkFrame(scroll)
-            box.pack(fill="x", pady=8, padx=6)
-            ctk.CTkLabel(box, text=title, font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
-            return box
+            box.pack(fill="x", padx=6, pady=(0, GAP_SECTION))
+            ctk.CTkLabel(box, text=title, font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=INNER, pady=(INNER - 2, GAP_ITEM))
+            body = ctk.CTkFrame(box, fg_color="transparent")
+            body.pack(fill="x", padx=INNER, pady=(0, INNER - GAP_ITEM))
+            return body
+
+        def group(parent, title):
+            ctk.CTkLabel(parent, text=title, font=("Segoe UI", 13, "bold")).pack(anchor="w", pady=(GAP_GROUP - GAP_ITEM, GAP_ITEM))
 
         def field(parent, label, key, show=None):
-            ctk.CTkLabel(parent, text=label).pack(anchor="w", padx=12, pady=(8, 0))
+            row = ctk.CTkFrame(parent, fg_color="transparent")
+            row.pack(fill="x", pady=(0, GAP_ITEM))
+            ctk.CTkLabel(row, text=label, font=("Segoe UI", 12)).pack(anchor="w", pady=(0, GAP_LABEL))
             v = ctk.StringVar(value=s.get(key, ""))
-            ctk.CTkEntry(parent, textvariable=v, width=420, show=show).pack(anchor="w", padx=12)
+            ctk.CTkEntry(row, textvariable=v, width=420, show=show).pack(anchor="w")
             self.set_vars[key] = v
+
+        def note(parent, text, **kw):
+            ctk.CTkLabel(parent, text=text, font=("Segoe UI", 12), justify="left", wraplength=520, **kw).pack(
+                anchor="w", pady=(0, GAP_ITEM))
 
         a = section("Dati ambulatorio")
         for lbl, k in [("Nome ambulatorio", "nome_ambulatorio"), ("Indirizzo", "indirizzo"),
                        ("Telefono", "telefono"), ("Email ambulatorio", "email_ambulatorio")]:
             field(a, lbl, k)
-        ctk.CTkFrame(a, height=8, fg_color="transparent").pack()
 
         b = section("Responsabile gestione magazzino")
         field(b, "Nominativo addetto", "responsabile")
-        ctk.CTkFrame(b, height=8, fg_color="transparent").pack()
 
         c = section("Alert email")
-        ctk.CTkLabel(c, text="Destinatari (scrivi l'indirizzo e premi Invio)").pack(anchor="w", padx=12, pady=(8, 0))
+        group(c, "Destinatari")
         self.chips = ctk.CTkFrame(c, fg_color="transparent")
-        self.chips.pack(fill="x", padx=12, pady=4)
-        self.email_entry = ctk.CTkEntry(c, placeholder_text="es. responsabile@ambulatorio.it", width=420)
-        self.email_entry.pack(anchor="w", padx=12)
+        self.chips.pack(fill="x")
+        row = ctk.CTkFrame(c, fg_color="transparent")
+        row.pack(fill="x", pady=(0, GAP_ITEM))
+        ctk.CTkLabel(row, text="Aggiungi indirizzo (scrivi e premi Invio)", font=("Segoe UI", 12)).pack(anchor="w", pady=(0, GAP_LABEL))
+        self.email_entry = ctk.CTkEntry(row, placeholder_text="es. responsabile@ambulatorio.it", width=420)
+        self.email_entry.pack(anchor="w")
         self.email_entry.bind("<Return>", lambda e: self._add_email())
         self.emails = db.get_alert_emails()
         self._render_chips()
-        field(c, "SMTP host (es. smtp.gmail.com)", "smtp_host")
-        field(c, "SMTP porta (587 STARTTLS, 465 SSL)", "smtp_port")
-        field(c, "SMTP utente", "smtp_user")
-        field(c, "SMTP password (per Gmail: password per le app)", "smtp_pass", show="•")
+        group(c, "Server di invio (SMTP)")
+        field(c, "Host (es. smtp.gmail.com)", "smtp_host")
+        field(c, "Porta (587 STARTTLS, 465 SSL)", "smtp_port")
+        field(c, "Utente", "smtp_user")
+        field(c, "Password (per Gmail: password per le app)", "smtp_pass", show="•")
         field(c, "Mittente (vuoto = utente)", "smtp_from")
-        ctk.CTkButton(c, text="Invia email di prova", fg_color="#475569", command=self._test_email).pack(anchor="w", padx=12, pady=12)
+        ctk.CTkButton(c, text="Invia email di prova", fg_color="#475569", command=self._test_email).pack(anchor="w", pady=(0, GAP_ITEM))
 
         e = section("Sincronizzazione con il telefono")
-        ctk.CTkLabel(e, text="Sul telefono, in Impostazioni, inserisci questi due dati (stesso Wi-Fi del PC).",
-                     justify="left").pack(anchor="w", padx=12, pady=(6, 0))
+        note(e, "Sul telefono, in Impostazioni, inserisci questi due dati (stesso Wi-Fi del PC).")
         self.lbl_addr = ctk.CTkLabel(e, text="", font=("Consolas", 18, "bold"), justify="left")
-        self.lbl_addr.pack(anchor="w", padx=12, pady=6)
+        self.lbl_addr.pack(anchor="w", pady=(0, GAP_ITEM))
         self._show_pairing()
         ctk.CTkButton(e, text="Genera nuovo codice", fg_color="#475569", width=160,
-                      command=self._new_code).pack(anchor="w", padx=12, pady=(0, 6))
-        ctk.CTkLabel(e, text="Alla prima apertura Windows può chiedere di consentire MediStock sulle reti private: "
-                             "scegli \"Consenti\".", wraplength=520, justify="left").pack(anchor="w", padx=12, pady=(0, 10))
+                      command=self._new_code).pack(anchor="w", pady=(0, GAP_ITEM))
+        note(e, "Alla prima apertura Windows può chiedere di consentire MediStock sulle reti private: "
+                "scegli \"Consenti\".")
 
         d = section("Sistema")
-        ctk.CTkLabel(d, text=f"Versione {__version__}\nDati salvati in: {db.db_path()}", justify="left").pack(anchor="w", padx=12, pady=8)
+        note(d, f"Versione {__version__}\nDati salvati in: {db.db_path()}")
         ctk.CTkButton(f, text="💾 Salva impostazioni", fg_color="#2563eb", command=self._save_settings).pack(anchor="e")
 
     def _show_pairing(self):
@@ -346,7 +361,7 @@ class App(ctk.CTk):
             w.destroy()
         for m in self.emails:
             r = ctk.CTkFrame(self.chips)
-            r.pack(fill="x", pady=2)
+            r.pack(fill="x", pady=(0, 4))
             ctk.CTkLabel(r, text=m).pack(side="left", padx=8)
             ctk.CTkButton(r, text="✕", width=30, fg_color="#ef4444", hover_color="#dc2626",
                           command=lambda x=m: (self.emails.remove(x), self._render_chips())).pack(side="right", padx=4, pady=2)
