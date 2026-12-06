@@ -1,0 +1,338 @@
+"""Interfaccia Android (Kivy), semplificata: inserimento articoli/scadenze e invio dei dati al PC.
+Le email di alert sono gestite dal PC. Niente emoji: il font predefinito di Kivy non le disegna."""
+import threading
+
+from kivy.app import App
+from kivy.clock import Clock
+from kivy.core.window import Window
+from kivy.graphics import Color, RoundedRectangle
+from kivy.metrics import dp, sp
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+from kivy.uix.gridlayout import GridLayout
+from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.spinner import Spinner
+from kivy.uix.textinput import TextInput
+from kivy.utils import get_color_from_hex as hexc
+
+from medistock import __version__, db, sync
+from medistock.alerts import get_alerts, item_status
+
+Window.softinput_mode = "below_target"
+BG, CARD, PRIMARY, DARK = "#f1f5f9", "#ffffff", "#2563eb", "#0f172a"
+FLAG_COLOR = {"SCADUTO": "#fecaca", "<30gg": "#fed7aa", "<60gg": "#fef08a", "SOTTO SCORTA": "#bfdbfe"}
+
+
+def btn(text, cb, color=PRIMARY, h=48, **kw):
+    b = Button(text=text, size_hint_y=None, height=dp(h), background_normal="", background_color=hexc(color),
+               color=(1, 1, 1, 1), font_size=sp(15), **kw)
+    b.bind(on_release=lambda *_: cb())
+    return b
+
+
+def label(text, size=15, bold=False, color=DARK, h=None, **kw):
+    lb = Label(text=text, font_size=sp(size), bold=bold, color=hexc(color), halign="left", valign="middle", **kw)
+    lb.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
+    if h:
+        lb.size_hint_y = None
+        lb.height = dp(h)
+    return lb
+
+
+def field(text="", hint="", h=44, **kw):
+    return TextInput(text=str(text), hint_text=hint, multiline=False, size_hint_y=None, height=dp(h),
+                     font_size=sp(15), write_tab=False, **kw)
+
+
+class Card(BoxLayout):
+    def __init__(self, color=CARD, **kw):
+        super().__init__(**kw)
+        with self.canvas.before:
+            self._c = Color(*hexc(color))
+            self._r = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(10)])
+        self.bind(pos=self._upd, size=self._upd)
+
+    def _upd(self, *_):
+        self._r.pos, self._r.size = self.pos, self.size
+
+
+def info(title, msg):
+    box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
+    lb = label(msg, 15)
+    box.add_widget(lb)
+    p = Popup(title=title, content=box, size_hint=(0.88, 0.4))
+    box.add_widget(btn("OK", p.dismiss))
+    p.open()
+
+
+class MediStockApp(App):
+    title = "MediStock"
+
+    def build(self):
+        db.init_db()
+        Window.clearcolor = hexc(BG)
+        root = BoxLayout(orientation="vertical")
+        self.header = label("", 18, True, "#ffffff", h=52, padding=(dp(14), 0))
+        hb = Card(color=PRIMARY, size_hint_y=None, height=dp(52))
+        hb.add_widget(self.header)
+        root.add_widget(hb)
+        self.body = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8))
+        root.add_widget(self.body)
+        nav = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(2))
+        for name, fn in [("Dashboard", self.show_dash), ("Magazzino", self.show_mag), ("Impostazioni", self.show_settings)]:
+            nav.add_widget(btn(name, fn, DARK, 54))
+        root.add_widget(nav)
+        self.search_text, self.cat = "", "Tutti"
+        self.show_dash()
+        return root
+
+    def _scroll(self):
+        sv = ScrollView()
+        g = GridLayout(cols=1, size_hint_y=None, spacing=dp(8), padding=(0, 0, 0, dp(8)))
+        g.bind(minimum_height=g.setter("height"))
+        sv.add_widget(g)
+        return sv, g
+
+    def _set(self, title, *widgets):
+        self.header.text = title
+        self.body.clear_widgets()
+        for w in widgets:
+            self.body.add_widget(w)
+
+    # ---------- dashboard ----------
+    def show_dash(self):
+        a, items = get_alerts(), db.get_items()
+        sv, g = self._scroll()
+        kpis = GridLayout(cols=2, size_hint_y=None, height=dp(180), spacing=dp(8))
+        for name, n, color in [("Articoli", len(items), "#e2e8f0"), ("Scaduti", len(a["scaduti"]), FLAG_COLOR["SCADUTO"]),
+                               ("Entro 30 gg", len(a["30gg"]), FLAG_COLOR["<30gg"]),
+                               ("Sotto scorta", len(a["sotto_scorta"]), FLAG_COLOR["SOTTO SCORTA"])]:
+            c = Card(color=color, orientation="vertical", padding=dp(8))
+            c.add_widget(label(str(n), 30, True))
+            c.add_widget(label(name, 14))
+            kpis.add_widget(c)
+        g.add_widget(kpis)
+        titles = {"scaduti": "SCADUTI", "30gg": "SCADENZA ENTRO 30 GIORNI", "60gg": "SCADENZA ENTRO 60 GIORNI",
+                  "sotto_scorta": "SOTTO SCORTA MINIMA"}
+        for k, lst in a.items():
+            if not lst:
+                continue
+            g.add_widget(label(f"{titles[k]} ({len(lst)})", 14, True, h=30))
+            for it in lst:
+                g.add_widget(self._item_card(it, compact=True))
+        if not any(a.values()):
+            g.add_widget(label("Nessun allarme: magazzino OK.", 16, h=40))
+        self._set(self._amb_name(), sv)
+
+    def _amb_name(self):
+        return db.get_setting("nome_ambulatorio") or "MediStock"
+
+    # ---------- magazzino ----------
+    def show_mag(self):
+        top = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
+        self.search_in = field(self.search_text, "Cerca nome, lotto, ubicazione")
+        self.search_in.bind(text=lambda w, v: self._on_search(v))
+        top.add_widget(self.search_in)
+        top.add_widget(btn("+", lambda: self.item_form(None), "#16a34a", 44, size_hint_x=None, width=dp(52)))
+        cats = Spinner(text=self.cat, values=["Tutti"] + db.CATEGORIE, size_hint_y=None, height=dp(44), font_size=sp(15))
+        cats.bind(text=lambda w, v: self._on_cat(v))
+        self.list_sv, self.list_g = self._scroll()
+        self.sync_btn = btn("", self.do_sync, "#7c3aed", 46)
+        self._set("Magazzino", top, cats, self.list_sv, self.sync_btn)
+        self._update_sync_btn()
+        self._fill_list()
+
+    def _update_sync_btn(self):
+        n = db.pending_count()
+        self.sync_btn.text = f"Invia al PC ({n} da inviare)" if n else "Invia al PC (tutto sincronizzato)"
+
+    def do_sync(self):
+        self.sync_btn.text = "Invio in corso..."
+        self.sync_btn.disabled = True
+
+        def work():
+            try:
+                msg, ok = sync.push_to_pc(), True
+            except Exception as e:
+                msg, ok = str(e), False
+            Clock.schedule_once(lambda dt: done(msg, ok))
+
+        def done(msg, ok):
+            self.sync_btn.disabled = False
+            info("Sincronizzazione" if ok else "Non riuscita", msg)
+            self._refresh_current()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _on_search(self, v):
+        self.search_text = v
+        self._fill_list()
+
+    def _on_cat(self, v):
+        self.cat = v
+        self._fill_list()
+
+    def _fill_list(self):
+        self.list_g.clear_widgets()
+        items = db.get_items(self.search_text, self.cat)
+        for it in items[:300]:
+            self.list_g.add_widget(self._item_card(it))
+        if not items:
+            self.list_g.add_widget(label("Nessun articolo. Tocca + per aggiungerne uno.", 15, h=40))
+        elif len(items) > 300:
+            self.list_g.add_widget(label("Mostrati i primi 300: affina la ricerca.", 13, h=30))
+
+    def _item_card(self, it, compact=False):
+        flags = item_status(it)
+        c = Card(color=FLAG_COLOR[flags[0]] if flags else CARD, orientation="vertical",
+                 size_hint_y=None, height=dp(70 if compact else 86), padding=dp(10))
+        c.add_widget(label(it["nome"], 16, True, h=24))
+        c.add_widget(label(f"Qtà {it['quantita']} (min {it['scorta_minima']})  |  Lotto {it['lotto'] or '-'}  |  "
+                           f"Scad. {db.fmt_date(it['scadenza']) or '-'}", 13, h=20))
+        if not compact:
+            c.add_widget(label((", ".join(flags) or "OK") + (f"  |  {it['ubicazione']}" if it["ubicazione"] else ""), 12, h=18))
+        c.bind(on_touch_up=lambda w, t, i=it["id"]: self._tap(w, t, i))
+        return c
+
+    def _tap(self, widget, touch, item_id):
+        # apre il dettaglio solo con un tocco (non durante lo scorrimento della lista)
+        moved = abs(touch.pos[0] - touch.opos[0]) + abs(touch.pos[1] - touch.opos[1])
+        if widget.collide_point(*touch.pos) and moved < dp(10):
+            self.item_detail(item_id)
+
+    # ---------- dettaglio / movimenti ----------
+    def item_detail(self, item_id):
+        it = db.get_item(item_id)
+        if not it:
+            return
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        box.add_widget(label(f"{it['nome']}\nGiacenza: {it['quantita']}   (min {it['scorta_minima']})", 16, True, h=60))
+        qty = field("1", "Quantità", input_filter="int")
+        box.add_widget(qty)
+        motivo = field("", "Motivo (opz.)")
+        box.add_widget(motivo)
+        p = Popup(title="Carico / Scarico", content=box, size_hint=(0.92, 0.7))
+
+        def do(sign):
+            try:
+                q = int(qty.text or 0)
+                if q <= 0:
+                    raise ValueError("Inserisci una quantità maggiore di zero")
+                db.move_stock(item_id, sign * q, motivo.text, db.get_setting("responsabile"))
+            except ValueError as e:
+                info("Errore", str(e))
+                return
+            p.dismiss()
+            self._refresh_current()
+
+        row = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        row.add_widget(btn("Scarico -", lambda: do(-1), "#dc2626"))
+        row.add_widget(btn("Carico +", lambda: do(1), "#16a34a"))
+        box.add_widget(row)
+        box.add_widget(btn("Modifica scheda", lambda: (p.dismiss(), self.item_form(item_id)), "#475569"))
+        box.add_widget(btn("Chiudi", p.dismiss, "#94a3b8"))
+        p.open()
+
+    def _refresh_current(self):
+        if self.header.text == "Magazzino":
+            self._update_sync_btn()
+            self._fill_list()
+        else:
+            self.show_dash()
+
+    def item_form(self, item_id):
+        it = db.get_item(item_id) if item_id else {}
+        sv = ScrollView()
+        g = GridLayout(cols=1, size_hint_y=None, spacing=dp(6), padding=dp(10))
+        g.bind(minimum_height=g.setter("height"))
+        sv.add_widget(g)
+        ins = {}
+        for lbl, key, default in [("Nome materiale *", "nome", ""), ("Scadenza (gg/mm/aaaa)", "scadenza", ""),
+                                  ("Quantità", "quantita", "1"), ("Lotto (facoltativo)", "lotto", "")]:
+            g.add_widget(label(lbl, 13, h=22))
+            val = it.get(key, default)
+            if key == "scadenza":
+                val = db.fmt_date(val)
+            ins[key] = field(val if val is not None else "", input_filter="int" if key == "quantita" else None)
+            g.add_widget(ins[key])
+        g.add_widget(label("Categoria", 13, h=22))
+        cat = Spinner(text=it.get("categoria", "Farmaco"), values=db.CATEGORIE, size_hint_y=None, height=dp(44))
+        g.add_widget(cat)
+        p = Popup(title="Modifica articolo" if item_id else "Nuovo articolo", content=sv, size_hint=(0.95, 0.92))
+
+        def save():
+            v = {k: w.text for k, w in ins.items()}
+            # campi gestiti dal PC: sul telefono si conservano i valori esistenti
+            v.update(scorta_minima=it.get("scorta_minima", 5), ubicazione=it.get("ubicazione", ""), note=it.get("note", ""))
+            try:
+                if item_id:
+                    db.update_item(item_id, categoria=cat.text, **v)
+                else:
+                    db.add_item(categoria=cat.text, **v)
+            except ValueError as e:
+                info("Errore", str(e))
+                return
+            p.dismiss()
+            self._refresh_current()
+
+        def delete():
+            db.delete_item(item_id)
+            p.dismiss()
+            self._refresh_current()
+
+        g.add_widget(btn("Salva", save, "#16a34a"))
+        if item_id:
+            g.add_widget(self._hold_delete(delete))
+        g.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
+        p.open()
+
+    def _hold_delete(self, cb):
+        b = Button(text="Elimina articolo (tieni premuto 1s)", size_hint_y=None, height=dp(48), background_normal="",
+                   background_color=hexc("#ef4444"), color=(1, 1, 1, 1), font_size=sp(15))
+        from kivy.clock import Clock
+        ev = {}
+        b.bind(on_press=lambda *_: ev.update(e=Clock.schedule_once(lambda dt: cb(), 1.0)))
+        b.bind(on_release=lambda *_: ev["e"].cancel() if "e" in ev else None)
+        return b
+
+    # ---------- impostazioni ----------
+    def show_settings(self):
+        s = db.get_all_settings()
+        sv, g = self._scroll()
+        self.set_in = {}
+
+        def add(lbl, key, **kw):
+            g.add_widget(label(lbl, 13, h=22))
+            w = field(s.get(key, ""), **kw)
+            self.set_in[key] = w
+            g.add_widget(w)
+
+        g.add_widget(label("Collegamento al PC", 16, True, h=30))
+        g.add_widget(label("Sul PC apri MediStock > Impostazioni > Sincronizzazione: troverai indirizzo e codice. "
+                           "Telefono e PC devono essere sullo stesso Wi-Fi.", 13, h=64))
+        add("Indirizzo del PC (es. 192.168.1.20:8765)", "sync_url")
+        add("Codice di abbinamento", "sync_code")
+        add("Il tuo nome (registrato nei movimenti)", "responsabile")
+        g.add_widget(btn("Salva e verifica collegamento", self.save_settings, "#16a34a"))
+        g.add_widget(label(f"Ultimo invio: {s.get('last_sync') or 'mai'}\nMediStock v{__version__}", 13, h=44))
+        self._set("Impostazioni", sv)
+
+    def save_settings(self):
+        for k, w in self.set_in.items():
+            db.set_setting(k, w.text.strip())
+        url, code = db.get_setting("sync_url"), db.get_setting("sync_code")
+        if not url or not code:
+            info("Salvato", "Impostazioni salvate. Inserisci indirizzo e codice per collegarti al PC.")
+            return
+
+        def work():
+            try:
+                name = sync.test_connection(url, code)
+                msg, ok = "Collegato al PC" + (f" ({name})" if name else ""), True
+            except Exception as e:
+                msg, ok = str(e), False
+            Clock.schedule_once(lambda dt: info("Collegamento" if ok else "Non riuscito", msg))
+
+        threading.Thread(target=work, daemon=True).start()

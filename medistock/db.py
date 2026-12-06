@@ -1,0 +1,348 @@
+"""Database SQLite: articoli, movimenti di magazzino, impostazioni."""
+import json
+import secrets
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import date, datetime
+from typing import Optional
+
+from .paths import db_path
+
+CATEGORIE = ["Farmaco", "Materiale Sanitario", "Disinfettante", "Dispositivo", "Altro"]
+
+DEFAULT_SETTINGS = {
+    "nome_ambulatorio": "",
+    "indirizzo": "",
+    "telefono": "",
+    "email_ambulatorio": "",
+    "responsabile": "",
+    "alert_emails": "[]",
+    "smtp_host": "",
+    "smtp_port": "587",
+    "smtp_user": "",
+    "smtp_pass": "",
+    "smtp_from": "",
+    "sync_token": "",       # PC: codice di abbinamento
+    "sync_port": "8765",    # PC: porta del server di sincronizzazione
+    "sync_url": "",         # telefono: indirizzo del PC
+    "sync_code": "",        # telefono: codice di abbinamento
+    "last_sync": "",
+}
+
+
+@contextmanager
+def connect():
+    conn = sqlite3.connect(db_path())
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def init_db() -> None:
+    with connect() as c:
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS items (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            nome TEXT NOT NULL,
+            categoria TEXT NOT NULL DEFAULT 'Farmaco',
+            lotto TEXT DEFAULT '',
+            quantita INTEGER NOT NULL DEFAULT 0 CHECK (quantita >= 0),
+            scorta_minima INTEGER NOT NULL DEFAULT 5,
+            scadenza TEXT,
+            ubicazione TEXT DEFAULT '',
+            note TEXT DEFAULT '',
+            uid TEXT,
+            synced INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )""")
+        c.execute("""
+        CREATE TABLE IF NOT EXISTS movimenti (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+            delta INTEGER NOT NULL,
+            motivo TEXT DEFAULT '',
+            operatore TEXT DEFAULT '',
+            uid TEXT,
+            synced INTEGER NOT NULL DEFAULT 0,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )""")
+        c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+        # migrazione da v1.0.0 (colonna ubicazione assente)
+        cols = {r["name"] for r in c.execute("PRAGMA table_info(items)")}
+        if "ubicazione" not in cols:
+            c.execute("ALTER TABLE items ADD COLUMN ubicazione TEXT DEFAULT ''")
+        # migrazione a v1.1: identificatori univoci per la sincronizzazione
+        for table in ("items", "movimenti"):
+            cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
+            for col, ddl in (("uid", "TEXT"), ("synced", "INTEGER NOT NULL DEFAULT 0")):
+                if col not in cols:
+                    c.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+            for r in c.execute(f"SELECT id FROM {table} WHERE uid IS NULL").fetchall():
+                c.execute(f"UPDATE {table} SET uid=? WHERE id=?", (new_uid(), r["id"]))
+            c.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_uid ON {table}(uid)")
+        for k, v in DEFAULT_SETTINGS.items():
+            c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
+        if not c.execute("SELECT value FROM settings WHERE key='sync_token'").fetchone()["value"]:
+            c.execute("UPDATE settings SET value=? WHERE key='sync_token'", (new_token(),))
+
+
+def new_uid() -> str:
+    return uuid.uuid4().hex
+
+
+def new_token() -> str:
+    alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # senza caratteri ambigui (0/O, 1/I)
+    t = "".join(secrets.choice(alphabet) for _ in range(8))
+    return t[:4] + "-" + t[4:]
+
+
+# ---------- date ----------
+def parse_date(text: Optional[str]) -> Optional[str]:
+    """Accetta gg/mm/aaaa, gg-mm-aaaa o aaaa-mm-gg; restituisce ISO o None se vuoto."""
+    text = (text or "").strip()
+    if not text:
+        return None
+    for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(text, fmt).date().isoformat()
+        except ValueError:
+            pass
+    raise ValueError(f"Data non valida: '{text}' (usa gg/mm/aaaa)")
+
+
+def fmt_date(iso: Optional[str]) -> str:
+    if not iso:
+        return ""
+    try:
+        return date.fromisoformat(iso).strftime("%d/%m/%Y")
+    except ValueError:
+        return iso
+
+
+# ---------- impostazioni ----------
+def get_setting(key: str) -> str:
+    with connect() as c:
+        row = c.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
+    return row["value"] if row else DEFAULT_SETTINGS.get(key, "")
+
+
+def set_setting(key: str, value: str) -> None:
+    with connect() as c:
+        c.execute("INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)", (key, value))
+
+
+def get_all_settings() -> dict:
+    with connect() as c:
+        rows = c.execute("SELECT key,value FROM settings").fetchall()
+    return {r["key"]: r["value"] for r in rows}
+
+
+def get_alert_emails() -> list:
+    try:
+        v = json.loads(get_setting("alert_emails") or "[]")
+        return [str(x) for x in v] if isinstance(v, list) else []
+    except json.JSONDecodeError:
+        return []
+
+
+def set_alert_emails(emails: list) -> None:
+    set_setting("alert_emails", json.dumps(list(dict.fromkeys(emails))))
+
+
+# ---------- articoli ----------
+def _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note):
+    nome = (nome or "").strip()
+    if not nome:
+        raise ValueError("Il nome è obbligatorio")
+    try:
+        quantita = int(quantita or 0)
+        scorta_minima = int(scorta_minima if str(scorta_minima).strip() != "" else 5)
+    except ValueError:
+        raise ValueError("Quantità e scorta minima devono essere numeri interi")
+    if quantita < 0 or scorta_minima < 0:
+        raise ValueError("Quantità e scorta minima non possono essere negative")
+    return (nome, categoria or "Farmaco", (lotto or "").strip(), quantita, scorta_minima,
+            parse_date(scadenza), (ubicazione or "").strip(), (note or "").strip())
+
+
+def add_item(nome, categoria="Farmaco", lotto="", quantita=0, scorta_minima=5,
+             scadenza="", ubicazione="", note="", operatore="") -> int:
+    vals = _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note)
+    with connect() as c:
+        cur = c.execute(
+            "INSERT INTO items(nome,categoria,lotto,quantita,scorta_minima,scadenza,ubicazione,note,uid)"
+            " VALUES(?,?,?,?,?,?,?,?,?)", vals + (new_uid(),))
+        item_id = cur.lastrowid
+        if vals[3] > 0:
+            _log_move(c, item_id, vals[3], "Carico iniziale", operatore)
+    return item_id
+
+
+def update_item(item_id, nome, categoria, lotto, quantita, scorta_minima,
+                scadenza, ubicazione, note, operatore="") -> None:
+    vals = _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note)
+    with connect() as c:
+        old = c.execute("SELECT quantita FROM items WHERE id=?", (item_id,)).fetchone()
+        if not old:
+            raise ValueError("Articolo non trovato")
+        c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,quantita=?,scorta_minima=?,"
+                  "scadenza=?,ubicazione=?,note=?,synced=0 WHERE id=?", vals + (item_id,))
+        if vals[3] != old["quantita"]:
+            _log_move(c, item_id, vals[3] - old["quantita"], "Rettifica manuale", operatore)
+
+
+def delete_item(item_id) -> None:
+    with connect() as c:
+        c.execute("DELETE FROM items WHERE id=?", (item_id,))
+
+
+def get_item(item_id) -> Optional[dict]:
+    with connect() as c:
+        r = c.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+    return dict(r) if r else None
+
+
+def get_items(search: str = "", categoria: str = "") -> list:
+    q, p = "SELECT * FROM items WHERE 1=1", []
+    if search:
+        q += " AND (nome LIKE ? OR lotto LIKE ? OR ubicazione LIKE ?)"
+        p += [f"%{search}%"] * 3
+    if categoria and categoria != "Tutti":
+        q += " AND categoria=?"
+        p.append(categoria)
+    q += " ORDER BY (scadenza IS NULL), scadenza ASC, nome ASC"
+    with connect() as c:
+        return [dict(r) for r in c.execute(q, p)]
+
+
+# ---------- movimenti ----------
+def move_stock(item_id, delta, motivo="", operatore="") -> int:
+    """Carico (delta>0) o scarico (delta<0). Restituisce la nuova quantità."""
+    delta = int(delta)
+    if delta == 0:
+        raise ValueError("La quantità del movimento deve essere diversa da zero")
+    with connect() as c:
+        row = c.execute("SELECT quantita FROM items WHERE id=?", (item_id,)).fetchone()
+        if not row:
+            raise ValueError("Articolo non trovato")
+        new = row["quantita"] + delta
+        if new < 0:
+            raise ValueError(f"Scorta insufficiente: disponibili {row['quantita']}")
+        c.execute("UPDATE items SET quantita=? WHERE id=?", (new, item_id))
+        _log_move(c, item_id, delta, motivo, operatore)
+    return new
+
+
+def _log_move(c, item_id, delta, motivo, operatore):
+    c.execute("INSERT INTO movimenti(item_id,delta,motivo,operatore,uid) VALUES(?,?,?,?,?)",
+              (item_id, delta, motivo, operatore, new_uid()))
+
+
+def get_movements(item_id=None, limit=200) -> list:
+    q = ("SELECT m.*, i.nome, i.lotto FROM movimenti m JOIN items i ON i.id=m.item_id")
+    p = []
+    if item_id:
+        q += " WHERE m.item_id=?"
+        p.append(item_id)
+    q += " ORDER BY m.id DESC LIMIT ?"
+    p.append(limit)
+    with connect() as c:
+        return [dict(r) for r in c.execute(q, p)]
+
+
+# ---------- sincronizzazione (telefono -> PC) ----------
+ITEM_FIELDS = ("nome", "categoria", "lotto", "scorta_minima", "scadenza", "ubicazione", "note")
+
+
+def pending_count() -> int:
+    with connect() as c:
+        n = c.execute("SELECT (SELECT COUNT(*) FROM items WHERE synced=0)"
+                      " + (SELECT COUNT(*) FROM movimenti WHERE synced=0)").fetchone()[0]
+    return n
+
+
+def build_push_payload() -> dict:
+    """Modifiche non ancora inviate: schede articolo (senza quantità) e movimenti."""
+    with connect() as c:
+        items = [dict(uid=r["uid"], **{k: r[k] for k in ITEM_FIELDS})
+                 for r in c.execute("SELECT * FROM items WHERE synced=0")]
+        movs = [dict(uid=r["uid"], item_uid=r["item_uid"], delta=r["delta"], motivo=r["motivo"],
+                     operatore=r["operatore"], created_at=r["created_at"])
+                for r in c.execute("SELECT m.*, i.uid AS item_uid FROM movimenti m "
+                                   "JOIN items i ON i.id=m.item_id WHERE m.synced=0 ORDER BY m.id")]
+    return {"items": items, "movimenti": movs}
+
+
+def mark_pushed(payload: dict) -> None:
+    with connect() as c:
+        c.executemany("UPDATE items SET synced=1 WHERE uid=?", [(i["uid"],) for i in payload["items"]])
+        c.executemany("UPDATE movimenti SET synced=1 WHERE uid=?", [(m["uid"],) for m in payload["movimenti"]])
+
+
+def apply_push(payload: dict) -> dict:
+    """PC: applica in modo idempotente quanto inviato dal telefono."""
+    added = updated = moves = 0
+    with connect() as c:
+        for it in payload.get("items", []):
+            row = c.execute("SELECT id FROM items WHERE uid=?", (it["uid"],)).fetchone()
+            vals = [it.get(k) for k in ITEM_FIELDS]
+            if not (it.get("nome") or "").strip():
+                continue
+            if row:
+                c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,scorta_minima=?,scadenza=?,"
+                          "ubicazione=?,note=?,synced=1 WHERE uid=?", vals + [it["uid"]])
+                updated += 1
+            else:  # la quantità arriva dai movimenti
+                c.execute("INSERT INTO items(nome,categoria,lotto,scorta_minima,scadenza,ubicazione,note,"
+                          "quantita,uid,synced) VALUES(?,?,?,?,?,?,?,0,?,1)", vals + [it["uid"]])
+                added += 1
+        for m in payload.get("movimenti", []):
+            if c.execute("SELECT 1 FROM movimenti WHERE uid=?", (m["uid"],)).fetchone():
+                continue  # già ricevuto (ritrasmissione)
+            item = c.execute("SELECT id,quantita FROM items WHERE uid=?", (m["item_uid"],)).fetchone()
+            if not item:
+                continue
+            c.execute("UPDATE items SET quantita=? WHERE id=?", (max(0, item["quantita"] + int(m["delta"])), item["id"]))
+            c.execute("INSERT INTO movimenti(item_id,delta,motivo,operatore,uid,synced,created_at)"
+                      " VALUES(?,?,?,?,?,1,COALESCE(?,CURRENT_TIMESTAMP))",
+                      (item["id"], int(m["delta"]), m.get("motivo", ""), m.get("operatore", "") or "telefono",
+                       m["uid"], m.get("created_at")))
+            moves += 1
+    return {"added": added, "updated": updated, "movimenti": moves}
+
+
+def snapshot() -> list:
+    with connect() as c:
+        return [dict(uid=r["uid"], quantita=r["quantita"], **{k: r[k] for k in ITEM_FIELDS})
+                for r in c.execute("SELECT * FROM items")]
+
+
+def apply_snapshot(items: list) -> None:
+    """Telefono: allinea l'elenco a quello del PC (salta gli articoli modificati nel frattempo)."""
+    uids = set()
+    with connect() as c:
+        for it in items:
+            uids.add(it["uid"])
+            row = c.execute("SELECT id,synced FROM items WHERE uid=?", (it["uid"],)).fetchone()
+            vals = [it.get(k) for k in ITEM_FIELDS]
+            if row:
+                # la scheda modificata nel frattempo non va sovrascritta; la quantità sì, più i movimenti ancora da inviare
+                pend = c.execute("SELECT COALESCE(SUM(delta),0) FROM movimenti WHERE item_id=? AND synced=0",
+                                 (row["id"],)).fetchone()[0]
+                qty = max(0, it["quantita"] + pend)
+                if row["synced"]:
+                    c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,scorta_minima=?,scadenza=?,ubicazione=?,"
+                              "note=?,quantita=? WHERE uid=?", vals + [qty, it["uid"]])
+                else:
+                    c.execute("UPDATE items SET quantita=? WHERE uid=?", (qty, it["uid"]))
+            else:
+                c.execute("INSERT INTO items(nome,categoria,lotto,scorta_minima,scadenza,ubicazione,note,"
+                          "quantita,uid,synced) VALUES(?,?,?,?,?,?,?,?,?,1)", vals + [it["quantita"], it["uid"]])
+        for r in c.execute("SELECT id,uid FROM items WHERE synced=1").fetchall():
+            if r["uid"] not in uids:  # eliminato sul PC
+                c.execute("DELETE FROM items WHERE id=?", (r["id"],))

@@ -1,0 +1,388 @@
+"""Interfaccia Windows (CustomTkinter)."""
+import customtkinter as ctk
+from tkinter import ttk, messagebox, filedialog
+
+from medistock import __version__, db, sync
+from medistock.alerts import get_alerts, item_status
+from medistock.export import export_items_csv
+from medistock.mailer import send_alerts
+
+ctk.set_appearance_mode("light")
+ctk.set_default_color_theme("blue")
+
+COLORS = {"SCADUTO": "#fecaca", "<30gg": "#fed7aa", "<60gg": "#fef08a", "SOTTO SCORTA": "#bfdbfe"}
+
+
+class App(ctk.CTk):
+    def __init__(self):
+        super().__init__()
+        self.title(f"MediStock - Magazzino Ambulatorio v{__version__}")
+        self.geometry("1280x760")
+        self.minsize(1000, 600)
+        db.init_db()
+        self._build()
+        self.show("dash")
+        self.server = sync.start_server()
+        self._seen_sync = 0
+        self.after(2000, self._poll_sync)
+
+    # ---------- struttura ----------
+    def _build(self):
+        side = ctk.CTkFrame(self, width=200, corner_radius=0)
+        side.pack(side="left", fill="y")
+        ctk.CTkLabel(side, text="MediStock", font=("Segoe UI", 24, "bold")).pack(pady=(24, 2))
+        self.lbl_amb = ctk.CTkLabel(side, text="", font=("Segoe UI", 12), wraplength=170)
+        self.lbl_amb.pack(pady=(0, 20))
+        for key, text in [("dash", "Dashboard"), ("mag", "Magazzino"), ("mov", "Movimenti")]:
+            ctk.CTkButton(side, text=text, command=lambda k=key: self.show(k)).pack(pady=6, padx=20, fill="x")
+        self.lbl_sync = ctk.CTkLabel(side, text="", font=("Segoe UI", 11), wraplength=170, text_color="#16a34a")
+        self.lbl_sync.pack(side="bottom", pady=(0, 6))
+        ctk.CTkButton(side, text="⚙ Impostazioni", fg_color="#334155", hover_color="#1e293b",
+                      command=lambda: self.show("set")).pack(side="bottom", pady=20, padx=20, fill="x")
+
+        self.main = ctk.CTkFrame(self, fg_color="#f8fafc", corner_radius=0)
+        self.main.pack(side="right", expand=True, fill="both")
+        self.pages = {k: ctk.CTkFrame(self.main, fg_color="transparent") for k in ("dash", "mag", "mov", "set")}
+        self._build_dash()
+        self._build_mag()
+        self._build_mov()
+        self._build_settings()
+
+    def show(self, name):
+        for p in self.pages.values():
+            p.pack_forget()
+        self.pages[name].pack(expand=True, fill="both", padx=20, pady=20)
+        name_ = db.get_setting("nome_ambulatorio")
+        self.lbl_amb.configure(text=name_ or "Ambulatorio")
+        {"dash": self.refresh_dash, "mag": self.refresh_table, "mov": self.refresh_mov}.get(name, lambda: None)()
+
+    def _poll_sync(self):
+        """Il server gira in un altro thread: la UI controlla ogni 2 s se è arrivato qualcosa dal telefono."""
+        st = sync.state
+        if st["counter"] != self._seen_sync:
+            self._seen_sync = st["counter"]
+            self.lbl_sync.configure(text=f"Telefono sincronizzato alle {st['last']:%H:%M}\n{st['summary']}")
+            for name, page in self.pages.items():
+                if page.winfo_ismapped():
+                    self.show(name)
+        self.after(2000, self._poll_sync)
+
+    # ---------- dashboard ----------
+    def _build_dash(self):
+        f = self.pages["dash"]
+        ctk.CTkLabel(f, text="Dashboard", font=("Segoe UI", 26, "bold")).pack(anchor="w")
+        row = ctk.CTkFrame(f, fg_color="transparent")
+        row.pack(fill="x", pady=12)
+        self.kpi = {}
+        for i, (k, color) in enumerate([("Articoli", "#e2e8f0"), ("Scaduti", COLORS["SCADUTO"]),
+                                        ("Entro 30 gg", COLORS["<30gg"]), ("Sotto scorta", COLORS["SOTTO SCORTA"])]):
+            card = ctk.CTkFrame(row, fg_color=color)
+            card.grid(row=0, column=i, padx=8, sticky="ew")
+            row.grid_columnconfigure(i, weight=1)
+            ctk.CTkLabel(card, text=k, font=("Segoe UI", 13), text_color="#0f172a").pack(pady=(10, 0))
+            lbl = ctk.CTkLabel(card, text="0", font=("Segoe UI", 30, "bold"), text_color="#0f172a")
+            lbl.pack(pady=(0, 10))
+            self.kpi[k] = lbl
+        self.alert_box = ctk.CTkTextbox(f, font=("Consolas", 13))
+        self.alert_box.pack(fill="both", expand=True, pady=8)
+
+    def refresh_dash(self):
+        a, items = get_alerts(), db.get_items()
+        self.kpi["Articoli"].configure(text=str(len(items)))
+        self.kpi["Scaduti"].configure(text=str(len(a["scaduti"])))
+        self.kpi["Entro 30 gg"].configure(text=str(len(a["30gg"])))
+        self.kpi["Sotto scorta"].configure(text=str(len(a["sotto_scorta"])))
+        titles = {"scaduti": "SCADUTI", "30gg": "IN SCADENZA ENTRO 30 GIORNI",
+                  "60gg": "IN SCADENZA ENTRO 60 GIORNI", "sotto_scorta": "SOTTO SCORTA MINIMA"}
+        txt = ""
+        for k, lst in a.items():
+            if lst:
+                txt += f"{titles[k]} ({len(lst)})\n"
+                for it in lst:
+                    txt += (f"  • {it['nome']}  lotto {it['lotto'] or '-'}  qta {it['quantita']}/{it['scorta_minima']}"
+                            f"  scad. {db.fmt_date(it['scadenza']) or '-'}\n")
+                txt += "\n"
+        self.alert_box.configure(state="normal")
+        self.alert_box.delete("1.0", "end")
+        self.alert_box.insert("1.0", txt or "✅ Nessun allarme: magazzino OK.")
+        self.alert_box.configure(state="disabled")
+
+    # ---------- magazzino ----------
+    def _build_mag(self):
+        f = self.pages["mag"]
+        top = ctk.CTkFrame(f, fg_color="transparent")
+        top.pack(fill="x")
+        ctk.CTkLabel(top, text="Magazzino", font=("Segoe UI", 26, "bold")).pack(side="left")
+        ctk.CTkButton(top, text="Esporta CSV", fg_color="#475569", width=110, command=self.export_csv).pack(side="right")
+        ctk.CTkButton(top, text="+ Nuovo articolo", fg_color="#16a34a", hover_color="#15803d",
+                      command=lambda: ItemDialog(self, None, self.refresh_table)).pack(side="right", padx=8)
+
+        bar = ctk.CTkFrame(f, fg_color="transparent")
+        bar.pack(fill="x", pady=10)
+        self.search_var = ctk.StringVar()
+        e = ctk.CTkEntry(bar, placeholder_text="Cerca nome, lotto, ubicazione", textvariable=self.search_var, width=280)
+        e.pack(side="left")
+        self.search_var.trace_add("write", lambda *_: self.refresh_table())
+        self.cat_var = ctk.StringVar(value="Tutti")
+        ctk.CTkOptionMenu(bar, values=["Tutti"] + db.CATEGORIE, variable=self.cat_var,
+                          command=lambda _: self.refresh_table()).pack(side="left", padx=10)
+        ctk.CTkButton(bar, text="Carico / Scarico", width=130, command=self.move_selected).pack(side="right")
+        ctk.CTkButton(bar, text="Modifica", width=90, fg_color="#334155", command=self.edit_selected).pack(side="right", padx=8)
+
+        cols = [("nome", "Nome", 260), ("categoria", "Categoria", 140), ("lotto", "Lotto", 100), ("qta", "Qtà", 60),
+                ("min", "Min", 60), ("scad", "Scadenza", 100), ("ubic", "Ubicazione", 140), ("stato", "Stato", 160)]
+        wrap = ctk.CTkFrame(f)
+        wrap.pack(fill="both", expand=True)
+        self.tree = ttk.Treeview(wrap, columns=[c[0] for c in cols], show="headings")
+        for key, title, w in cols:
+            self.tree.heading(key, text=title)
+            self.tree.column(key, width=w, anchor="center" if key in ("qta", "min", "scad") else "w")
+        for flag, color in COLORS.items():
+            self.tree.tag_configure(flag, background=color)
+        sb = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=sb.set)
+        sb.pack(side="right", fill="y")
+        self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<Double-1>", lambda e: self.edit_selected())
+        ttk.Style().configure("Treeview", rowheight=28, font=("Segoe UI", 11))
+
+    def refresh_table(self):
+        self.tree.delete(*self.tree.get_children())
+        for it in db.get_items(self.search_var.get(), self.cat_var.get()):
+            flags = item_status(it)
+            tag = flags[0] if flags else ""
+            self.tree.insert("", "end", iid=str(it["id"]), tags=(tag,), values=(
+                it["nome"], it["categoria"], it["lotto"], it["quantita"], it["scorta_minima"],
+                db.fmt_date(it["scadenza"]), it["ubicazione"], ", ".join(flags) or "OK"))
+
+    def _selected_id(self):
+        sel = self.tree.selection()
+        if not sel:
+            messagebox.showinfo("Magazzino", "Seleziona prima un articolo dalla tabella.")
+            return None
+        return int(sel[0])
+
+    def edit_selected(self):
+        i = self._selected_id()
+        if i:
+            ItemDialog(self, i, self.refresh_table)
+
+    def move_selected(self):
+        i = self._selected_id()
+        if i:
+            MoveDialog(self, i, self.refresh_table)
+
+    def export_csv(self):
+        path = filedialog.asksaveasfilename(defaultextension=".csv", filetypes=[("CSV", "*.csv")],
+                                            initialfile="magazzino.csv")
+        if path:
+            n = export_items_csv(path)
+            messagebox.showinfo("Esporta", f"Esportati {n} articoli in\n{path}")
+
+    # ---------- movimenti ----------
+    def _build_mov(self):
+        f = self.pages["mov"]
+        ctk.CTkLabel(f, text="Storico movimenti", font=("Segoe UI", 26, "bold")).pack(anchor="w", pady=(0, 10))
+        cols = [("data", "Data", 150), ("nome", "Articolo", 280), ("lotto", "Lotto", 100),
+                ("delta", "Movimento", 90), ("motivo", "Motivo", 260), ("op", "Operatore", 140)]
+        self.mov_tree = ttk.Treeview(f, columns=[c[0] for c in cols], show="headings")
+        for key, title, w in cols:
+            self.mov_tree.heading(key, text=title)
+            self.mov_tree.column(key, width=w, anchor="center" if key == "delta" else "w")
+        self.mov_tree.pack(fill="both", expand=True)
+
+    def refresh_mov(self):
+        self.mov_tree.delete(*self.mov_tree.get_children())
+        for m in db.get_movements():
+            self.mov_tree.insert("", "end", values=(m["created_at"], m["nome"], m["lotto"],
+                                                    f"{m['delta']:+d}", m["motivo"], m["operatore"]))
+
+    # ---------- impostazioni ----------
+    def _build_settings(self):
+        f = self.pages["set"]
+        ctk.CTkLabel(f, text="Impostazioni", font=("Segoe UI", 26, "bold")).pack(anchor="w")
+        scroll = ctk.CTkScrollableFrame(f)
+        scroll.pack(fill="both", expand=True, pady=10)
+        s = db.get_all_settings()
+        self.set_vars = {}
+
+        def section(title):
+            box = ctk.CTkFrame(scroll)
+            box.pack(fill="x", pady=8, padx=6)
+            ctk.CTkLabel(box, text=title, font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=12, pady=(10, 0))
+            return box
+
+        def field(parent, label, key, show=None):
+            ctk.CTkLabel(parent, text=label).pack(anchor="w", padx=12, pady=(8, 0))
+            v = ctk.StringVar(value=s.get(key, ""))
+            ctk.CTkEntry(parent, textvariable=v, width=420, show=show).pack(anchor="w", padx=12)
+            self.set_vars[key] = v
+
+        a = section("Dati ambulatorio")
+        for lbl, k in [("Nome ambulatorio", "nome_ambulatorio"), ("Indirizzo", "indirizzo"),
+                       ("Telefono", "telefono"), ("Email ambulatorio", "email_ambulatorio")]:
+            field(a, lbl, k)
+        ctk.CTkFrame(a, height=8, fg_color="transparent").pack()
+
+        b = section("Responsabile gestione magazzino")
+        field(b, "Nominativo addetto", "responsabile")
+        ctk.CTkFrame(b, height=8, fg_color="transparent").pack()
+
+        c = section("Alert email")
+        ctk.CTkLabel(c, text="Destinatari (scrivi l'indirizzo e premi Invio)").pack(anchor="w", padx=12, pady=(8, 0))
+        self.chips = ctk.CTkFrame(c, fg_color="transparent")
+        self.chips.pack(fill="x", padx=12, pady=4)
+        self.email_entry = ctk.CTkEntry(c, placeholder_text="es. responsabile@ambulatorio.it", width=420)
+        self.email_entry.pack(anchor="w", padx=12)
+        self.email_entry.bind("<Return>", lambda e: self._add_email())
+        self.emails = db.get_alert_emails()
+        self._render_chips()
+        field(c, "SMTP host (es. smtp.gmail.com)", "smtp_host")
+        field(c, "SMTP porta (587 STARTTLS, 465 SSL)", "smtp_port")
+        field(c, "SMTP utente", "smtp_user")
+        field(c, "SMTP password (per Gmail: password per le app)", "smtp_pass", show="•")
+        field(c, "Mittente (vuoto = utente)", "smtp_from")
+        ctk.CTkButton(c, text="Invia email di prova", fg_color="#475569", command=self._test_email).pack(anchor="w", padx=12, pady=12)
+
+        e = section("Sincronizzazione con il telefono")
+        ctk.CTkLabel(e, text="Sul telefono, in Impostazioni, inserisci questi due dati (stesso Wi-Fi del PC).",
+                     justify="left").pack(anchor="w", padx=12, pady=(6, 0))
+        self.lbl_addr = ctk.CTkLabel(e, text="", font=("Consolas", 18, "bold"), justify="left")
+        self.lbl_addr.pack(anchor="w", padx=12, pady=6)
+        self._show_pairing()
+        ctk.CTkButton(e, text="Genera nuovo codice", fg_color="#475569", width=160,
+                      command=self._new_code).pack(anchor="w", padx=12, pady=(0, 6))
+        ctk.CTkLabel(e, text="Alla prima apertura Windows può chiedere di consentire MediStock sulle reti private: "
+                             "scegli \"Consenti\".", wraplength=520, justify="left").pack(anchor="w", padx=12, pady=(0, 10))
+
+        d = section("Sistema")
+        ctk.CTkLabel(d, text=f"Versione {__version__}\nDati salvati in: {db.db_path()}", justify="left").pack(anchor="w", padx=12, pady=8)
+        ctk.CTkButton(f, text="💾 Salva impostazioni", fg_color="#2563eb", command=self._save_settings).pack(anchor="e")
+
+    def _show_pairing(self):
+        err = sync.state["error"]
+        self.lbl_addr.configure(text=(f"Indirizzo: {sync.pc_address()}\nCodice:    {db.get_setting('sync_token')}"
+                                      + (f"\n⚠ {err}" if err else "")))
+
+    def _new_code(self):
+        db.set_setting("sync_token", db.new_token())
+        self._show_pairing()
+        messagebox.showinfo("Sincronizzazione", "Nuovo codice generato: il telefono dovrà inserire quello nuovo.")
+
+    def _add_email(self):
+        m = self.email_entry.get().strip()
+        if "@" not in m or "." not in m.split("@")[-1]:
+            messagebox.showwarning("Email", "Indirizzo email non valido")
+            return
+        if m not in self.emails:
+            self.emails.append(m)
+        self.email_entry.delete(0, "end")
+        self._render_chips()
+
+    def _render_chips(self):
+        for w in self.chips.winfo_children():
+            w.destroy()
+        for m in self.emails:
+            r = ctk.CTkFrame(self.chips)
+            r.pack(fill="x", pady=2)
+            ctk.CTkLabel(r, text=m).pack(side="left", padx=8)
+            ctk.CTkButton(r, text="✕", width=30, fg_color="#ef4444", hover_color="#dc2626",
+                          command=lambda x=m: (self.emails.remove(x), self._render_chips())).pack(side="right", padx=4, pady=2)
+
+    def _save_settings(self, quiet=False):
+        for k, v in self.set_vars.items():
+            db.set_setting(k, v.get().strip())
+        db.set_alert_emails(self.emails)
+        self.lbl_amb.configure(text=self.set_vars["nome_ambulatorio"].get() or "Ambulatorio")
+        if not quiet:
+            messagebox.showinfo("Salvato", "Impostazioni salvate")
+
+    def _test_email(self):
+        self._save_settings(quiet=True)
+        ok, msg = send_alerts(test=True)
+        (messagebox.showinfo if ok else messagebox.showerror)("Email", msg)
+
+
+class _Dialog(ctk.CTkToplevel):
+    def __init__(self, parent, title, size):
+        super().__init__(parent)
+        self.title(title)
+        self.geometry(size)
+        self.transient(parent)
+        self.after(150, self.grab_set)
+
+    def row(self, label, var, values=None):
+        ctk.CTkLabel(self, text=label).pack(anchor="w", padx=30, pady=(8, 0))
+        w = (ctk.CTkOptionMenu(self, values=values, variable=var, width=340) if values
+             else ctk.CTkEntry(self, textvariable=var, width=340))
+        w.pack(padx=30)
+
+
+class ItemDialog(_Dialog):
+    FIELDS = [("Nome *", "nome"), ("Categoria", "categoria"), ("Lotto", "lotto"), ("Quantità", "quantita"),
+              ("Scorta minima", "scorta_minima"), ("Scadenza (gg/mm/aaaa)", "scadenza"),
+              ("Ubicazione (es. Armadio A, ripiano 2)", "ubicazione"), ("Note", "note")]
+
+    def __init__(self, parent, item_id, on_save):
+        super().__init__(parent, "Modifica articolo" if item_id else "Nuovo articolo", "420x700")
+        self.item_id, self.on_save = item_id, on_save
+        it = db.get_item(item_id) if item_id else {"categoria": "Farmaco", "quantita": 0, "scorta_minima": 5}
+        self.vars = {}
+        for label, key in self.FIELDS:
+            val = it.get(key) or ""
+            if key == "scadenza":
+                val = db.fmt_date(val)
+            v = ctk.StringVar(value=str(val))
+            self.vars[key] = v
+            self.row(label, v, db.CATEGORIE if key == "categoria" else None)
+        ctk.CTkButton(self, text="Salva", command=self.save).pack(pady=(20, 6))
+        if item_id:
+            ctk.CTkButton(self, text="Elimina articolo", fg_color="#ef4444", hover_color="#dc2626",
+                          command=self.delete).pack()
+
+    def save(self):
+        v = {k: x.get() for k, x in self.vars.items()}
+        try:
+            if self.item_id:
+                db.update_item(self.item_id, **v)
+            else:
+                db.add_item(**v)
+        except ValueError as e:
+            messagebox.showerror("Errore", str(e), parent=self)
+            return
+        self.on_save()
+        self.destroy()
+
+    def delete(self):
+        if messagebox.askyesno("Elimina", "Eliminare definitivamente l'articolo e il suo storico?", parent=self):
+            db.delete_item(self.item_id)
+            self.on_save()
+            self.destroy()
+
+
+class MoveDialog(_Dialog):
+    def __init__(self, parent, item_id, on_save):
+        super().__init__(parent, "Carico / Scarico", "420x420")
+        self.item_id, self.on_save = item_id, on_save
+        it = db.get_item(item_id)
+        ctk.CTkLabel(self, text=f"{it['nome']}\nGiacenza attuale: {it['quantita']}",
+                     font=("Segoe UI", 15, "bold")).pack(pady=14)
+        self.tipo = ctk.StringVar(value="Scarico")
+        ctk.CTkSegmentedButton(self, values=["Carico", "Scarico"], variable=self.tipo).pack()
+        self.qta, self.motivo, self.op = ctk.StringVar(value="1"), ctk.StringVar(), ctk.StringVar(value=db.get_setting("responsabile"))
+        self.row("Quantità", self.qta)
+        self.row("Motivo (es. consegna fornitore, uso ambulatorio)", self.motivo)
+        self.row("Operatore", self.op)
+        ctk.CTkButton(self, text="Registra", command=self.save).pack(pady=20)
+
+    def save(self):
+        try:
+            q = int(self.qta.get())
+            if q <= 0:
+                raise ValueError("Inserisci una quantità maggiore di zero")
+            db.move_stock(self.item_id, q if self.tipo.get() == "Carico" else -q, self.motivo.get(), self.op.get())
+        except ValueError as e:
+            messagebox.showerror("Errore", str(e), parent=self)
+            return
+        self.on_save()
+        self.destroy()
