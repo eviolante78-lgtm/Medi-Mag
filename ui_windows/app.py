@@ -267,13 +267,16 @@ class App(ctk.CTk):
         scroll.pack(fill="both", expand=True, pady=10)
         s = db.get_all_settings()
         self.set_vars = {}
-        # Ritmo verticale: tra argomenti 24 px, tra gruppi di una sezione 16 px, tra voci 8 px,
-        # tra etichetta e campo 2 px.
-        GAP_SECTION, GAP_GROUP, GAP_ITEM, GAP_LABEL, INNER = 24, 16, 8, 2, 16
+        # Ritmo verticale: sezioni = riquadri chiari separati da 16, gruppi di una sezione 16,
+        # voci 8, etichetta e campo 2.
+        GAP_SECTION, GAP_GROUP, GAP_ITEM, GAP_LABEL, INNER = 16, 16, 8, 2, 16
+
+        first = [True]
 
         def section(title):
-            box = ctk.CTkFrame(scroll)
-            box.pack(fill="x", padx=6, pady=(0, GAP_SECTION))
+            box = ctk.CTkFrame(scroll, fg_color="#f8fafc", corner_radius=10)
+            box.pack(fill="x", padx=6, pady=(4 if first[0] else 0, GAP_SECTION))
+            first[0] = False
             ctk.CTkLabel(box, text=title, font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=INNER, pady=(INNER - 2, GAP_ITEM))
             body = ctk.CTkFrame(box, fg_color="transparent")
             body.pack(fill="x", padx=INNER, pady=(0, INNER - GAP_ITEM))
@@ -304,7 +307,7 @@ class App(ctk.CTk):
 
         c = section("Alert email")
         group(c, "Destinatari")
-        self.chips = ctk.CTkFrame(c, fg_color="transparent")
+        self.chips = ctk.CTkFrame(c, fg_color="transparent", height=1)  # senza height=1 resta alto 200 quando è vuoto
         self.chips.pack(fill="x")
         row = ctk.CTkFrame(c, fg_color="transparent")
         row.pack(fill="x", pady=(0, GAP_ITEM))
@@ -320,7 +323,7 @@ class App(ctk.CTk):
         field(c, "Utente", "smtp_user")
         field(c, "Password (per Gmail: password per le app)", "smtp_pass", show="•")
         field(c, "Mittente (vuoto = utente)", "smtp_from")
-        ctk.CTkButton(c, text="Invia email di prova", fg_color="#475569", command=self._test_email).pack(anchor="w", pady=(0, GAP_ITEM))
+        ctk.CTkButton(c, text="Invia email di prova", fg_color="#475569", command=self._test_email).pack(anchor="w", pady=(GAP_ITEM, GAP_ITEM))
 
         e = section("Sincronizzazione con il telefono")
         note(e, "Sul telefono, in Impostazioni, inserisci questi due dati (stesso Wi-Fi del PC).")
