@@ -7,6 +7,7 @@ App per **Windows (.exe)** e **Android (.apk)** per gestire farmaci e materiali 
 - **Carico / scarico** con motivo e operatore; storico movimenti (Windows) e giacenza mai negativa
 - Dashboard: scaduti, in scadenza entro 30/60 giorni, sotto scorta minima (evidenziati a colori)
 - **Calendario scadenze** (telefono e PC): giorni colorati per scaduto / entro 30 giorni / oltre, con elenco dei materiali del giorno; selettore data con scorciatoie (+6 mesi, +1 anno, +2, +3, fine mese) nell'inserimento
+- **In uso (telefono):** il pulsante arancione apre la fotocamera; scansioni il prodotto iniziato e, dopo la conferma, viene scaricato 1 pezzo con motivo "In uso" (si parte dalla confezione che scade prima). Un codice mai visto si associa una volta a un articolo esistente; senza fotocamera si sceglie dall'elenco. La scheda resta nell'archivio anche a giacenza 0.
 - Ricerca per nome, lotto, ubicazione; filtro per categoria
 - Esportazione CSV per Excel (Windows)
 - Impostazioni: dati ambulatorio, responsabile, destinatari alert, server SMTP, email di prova
@@ -14,6 +15,9 @@ App per **Windows (.exe)** e **Android (.apk)** per gestire farmaci e materiali 
 - App Android semplificata: inserimento materiale e scadenze, invio al PC
 
 I dati restano **solo sul dispositivo** (SQLite): Windows in `%APPDATA%\MediStock`, Android nello spazio privato dell'app.
+
+### Codici a barre
+Ogni articolo può avere uno o più codici (EAN, GTIN, DataMatrix dei farmaci, Code 39). Si associano dal telefono alla prima scansione "In uso" oppure dal PC, nella scheda articolo. La scansione usa Google Code Scanner: serve un telefono con Google Play Services.
 
 ## Sincronizzazione telefono -> PC
 Il telefono serve per inserire materiale e scadenze; il PC è il "centro" (storico, export, email).
