@@ -41,7 +41,7 @@ tests/         test del core
 ```
 
 ## Scaricare EXE e APK (GitHub Actions)
-- **Actions → Build Windows EXE → Run workflow** → scarica `MediStock-Windows` (contiene `MediStock.exe`)
+- **Actions → Build Windows (installer) → Run workflow** → scarica `MediStock-Installer` (contiene `MediStock-Setup-<versione>.exe`: installazione guidata, icona, firewall; il programma si apre a schermo intero, F11 per lo schermo intero vero)
 - **Actions → Build Android APK → Run workflow** → scarica `MediStock-Android` (APK debug)
 - Creando un tag `v1.1.0` i file vengono allegati anche alla Release.
 
@@ -57,9 +57,14 @@ Android (Linux/WSL): `pip install buildozer && buildozer android debug` → APK 
 
 ## Email di alert
 In Impostazioni inserisci destinatari e SMTP (Gmail: `smtp.gmail.com`, porta 587, **password per le app**).
-Su Windows esegui `installa_alert_giornaliero.bat` (accanto a `MediStock.exe`) per l'invio ogni giorno alle 07:00.
+Su Windows, dal menu Start: «Attiva email di alert giornaliera» (oppure esegui `installa_alert_giornaliero.bat` nella cartella di installazione) per l'invio ogni giorno alle 07:00.
 Il telefono non invia email: gestisce tutto il PC.
 
 ## Note di sicurezza
 La password SMTP è salvata in chiaro nel database locale: usa un account/password per le app dedicati agli alert.
 La sincronizzazione avviene in rete locale con un codice di abbinamento, senza cloud; il traffico non è cifrato (HTTP), quindi usa un Wi-Fi fidato.
+
+## Abbinamento e sincronizzazione (v1.2)
+- PC: Impostazioni → Sincronizzazione mostra un **QR code**. Telefono: Impostazioni → «Scansiona il QR code del PC» (indirizzo e codice si compilano da soli).
+- Sincronizzazione **nei due sensi**: nomi, scadenze, categorie, giacenze ed eliminazioni fatte su PC o telefono arrivano all'altro dispositivo (vince la modifica più recente). Il telefono sincronizza da solo ogni 30 s e dopo ogni modifica; il PC deve essere acceso con MediStock aperto.
+- Email: in Impostazioni sceglie il gestore (Gmail, Libero, Virgilio, TIM/Alice, Yahoo, iCloud, Aruba, PEC…): server e porta si impostano da soli. Gmail/Yahoo/iCloud richiedono una «password per le app»; gli account personali Outlook/Hotmail non accettano più l'invio con sola password.

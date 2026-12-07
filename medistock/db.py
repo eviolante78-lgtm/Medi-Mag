@@ -73,12 +73,16 @@ def init_db() -> None:
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )""")
         c.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
+        c.execute("CREATE TABLE IF NOT EXISTS deleted (uid TEXT PRIMARY KEY, ts INTEGER NOT NULL)")
         # migrazione da v1.0.0 (colonna ubicazione assente)
         cols = {r["name"] for r in c.execute("PRAGMA table_info(items)")}
         if "ubicazione" not in cols:
             c.execute("ALTER TABLE items ADD COLUMN ubicazione TEXT DEFAULT ''")
         if "barcode" not in cols:  # v1.2: codici a barre associati all'articolo (separati da |)
             c.execute("ALTER TABLE items ADD COLUMN barcode TEXT DEFAULT ''")
+        if "updated_at" not in cols:  # v1.2: ultima modifica della scheda (ms), per la sincronizzazione bidirezionale
+            c.execute("ALTER TABLE items ADD COLUMN updated_at INTEGER NOT NULL DEFAULT 0")
+            c.execute("UPDATE items SET updated_at=?", (now_ms(),))
         # migrazione a v1.1: identificatori univoci per la sincronizzazione
         for table in ("items", "movimenti"):
             cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
@@ -92,6 +96,11 @@ def init_db() -> None:
             c.execute("INSERT OR IGNORE INTO settings(key,value) VALUES(?,?)", (k, v))
         if not c.execute("SELECT value FROM settings WHERE key='sync_token'").fetchone()["value"]:
             c.execute("UPDATE settings SET value=? WHERE key='sync_token'", (new_token(),))
+
+
+def now_ms() -> int:
+    import time
+    return int(time.time() * 1000)
 
 
 def new_uid() -> str:
@@ -249,7 +258,7 @@ def add_barcode(item_id: int, raw: str) -> None:
         raise ValueError("Articolo o codice non validi")
     codes = _codes(it) | {code}
     with connect() as c:
-        c.execute("UPDATE items SET barcode=?, synced=0 WHERE id=?", ("|".join(sorted(codes)), item_id))
+        c.execute("UPDATE items SET barcode=?, synced=0, updated_at=? WHERE id=?", ("|".join(sorted(codes)), now_ms(), item_id))
 
 
 # ---------- articoli ----------
@@ -274,8 +283,8 @@ def add_item(nome, categoria="Farmaco", lotto="", quantita=0, scorta_minima=5,
     vals = _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note, barcode)
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO items(nome,categoria,lotto,quantita,scorta_minima,scadenza,ubicazione,note,barcode,uid)"
-            " VALUES(?,?,?,?,?,?,?,?,?,?)", vals + (new_uid(),))
+            "INSERT INTO items(nome,categoria,lotto,quantita,scorta_minima,scadenza,ubicazione,note,barcode,uid,updated_at)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?)", vals + (new_uid(), now_ms()))
         item_id = cur.lastrowid
         if vals[3] > 0:
             _log_move(c, item_id, vals[3], "Carico iniziale", operatore)
@@ -290,13 +299,16 @@ def update_item(item_id, nome, categoria, lotto, quantita, scorta_minima,
         if not old:
             raise ValueError("Articolo non trovato")
         c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,quantita=?,scorta_minima=?,"
-                  "scadenza=?,ubicazione=?,note=?,barcode=?,synced=0 WHERE id=?", vals + (item_id,))
+                  "scadenza=?,ubicazione=?,note=?,barcode=?,synced=0,updated_at=? WHERE id=?", vals + (now_ms(), item_id))
         if vals[3] != old["quantita"]:
             _log_move(c, item_id, vals[3] - old["quantita"], "Rettifica manuale", operatore)
 
 
 def delete_item(item_id) -> None:
     with connect() as c:
+        r = c.execute("SELECT uid FROM items WHERE id=?", (item_id,)).fetchone()
+        if r:
+            c.execute("INSERT OR REPLACE INTO deleted(uid,ts) VALUES(?,?)", (r["uid"], now_ms()))
         c.execute("DELETE FROM items WHERE id=?", (item_id,))
 
 
@@ -354,52 +366,65 @@ def get_movements(item_id=None, limit=200) -> list:
         return [dict(r) for r in c.execute(q, p)]
 
 
-# ---------- sincronizzazione (telefono -> PC) ----------
+# ---------- sincronizzazione bidirezionale PC <-> telefono ----------
+# Regola: vale l'ultima modifica (updated_at). Le quantità viaggiano solo come movimenti.
 ITEM_FIELDS = ("nome", "categoria", "lotto", "scorta_minima", "scadenza", "ubicazione", "note", "barcode")
 
 
 def pending_count() -> int:
     with connect() as c:
         n = c.execute("SELECT (SELECT COUNT(*) FROM items WHERE synced=0)"
-                      " + (SELECT COUNT(*) FROM movimenti WHERE synced=0)").fetchone()[0]
+                      " + (SELECT COUNT(*) FROM movimenti WHERE synced=0)"
+                      " + (SELECT COUNT(*) FROM deleted)").fetchone()[0]
     return n
 
 
 def build_push_payload() -> dict:
-    """Modifiche non ancora inviate: schede articolo (senza quantità) e movimenti."""
+    """Telefono: modifiche non ancora inviate (schede, movimenti, eliminazioni)."""
     with connect() as c:
-        items = [dict(uid=r["uid"], **{k: r[k] for k in ITEM_FIELDS})
+        items = [dict(uid=r["uid"], updated_at=r["updated_at"], **{k: r[k] for k in ITEM_FIELDS})
                  for r in c.execute("SELECT * FROM items WHERE synced=0")]
         movs = [dict(uid=r["uid"], item_uid=r["item_uid"], delta=r["delta"], motivo=r["motivo"],
                      operatore=r["operatore"], created_at=r["created_at"])
                 for r in c.execute("SELECT m.*, i.uid AS item_uid FROM movimenti m "
                                    "JOIN items i ON i.id=m.item_id WHERE m.synced=0 ORDER BY m.id")]
-    return {"items": items, "movimenti": movs}
+        dele = [r["uid"] for r in c.execute("SELECT uid FROM deleted")]
+    return {"items": items, "movimenti": movs, "deleted": dele}
 
 
 def mark_pushed(payload: dict) -> None:
+    """Segna come inviato solo ciò che non è stato modificato mentre l'invio era in corso."""
     with connect() as c:
-        c.executemany("UPDATE items SET synced=1 WHERE uid=?", [(i["uid"],) for i in payload["items"]])
+        c.executemany("UPDATE items SET synced=1 WHERE uid=? AND updated_at=?",
+                      [(i["uid"], i.get("updated_at", 0)) for i in payload["items"]])
         c.executemany("UPDATE movimenti SET synced=1 WHERE uid=?", [(m["uid"],) for m in payload["movimenti"]])
+        c.executemany("DELETE FROM deleted WHERE uid=?", [(u,) for u in payload.get("deleted", [])])
 
 
 def apply_push(payload: dict) -> dict:
-    """PC: applica in modo idempotente quanto inviato dal telefono."""
-    added = updated = moves = 0
+    """PC: applica in modo idempotente quanto inviato dal telefono (vince la modifica più recente)."""
+    added = updated = moves = removed = 0
     with connect() as c:
+        for uid in payload.get("deleted", []):
+            if c.execute("DELETE FROM items WHERE uid=?", (uid,)).rowcount:
+                removed += 1
         for it in payload.get("items", []):
-            row = c.execute("SELECT id FROM items WHERE uid=?", (it["uid"],)).fetchone()
-            vals = [it.get(k) for k in ITEM_FIELDS]
             if not (it.get("nome") or "").strip():
                 continue
+            ts = int(it.get("updated_at") or now_ms())
+            row = c.execute("SELECT id,updated_at FROM items WHERE uid=?", (it["uid"],)).fetchone()
+            vals = [it.get(k) for k in ITEM_FIELDS]
             if row:
+                if ts < row["updated_at"]:
+                    continue  # sul PC la scheda è stata modificata più di recente
                 c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,scorta_minima=?,scadenza=?,"
-                          "ubicazione=?,note=?,barcode=COALESCE(?,barcode),synced=1 WHERE uid=?", vals + [it["uid"]])
+                          "ubicazione=?,note=?,barcode=COALESCE(?,barcode),synced=1,updated_at=? WHERE uid=?",
+                          vals + [ts, it["uid"]])
                 updated += 1
             else:  # la quantità arriva dai movimenti
                 vals[-1] = vals[-1] or ""
                 c.execute("INSERT INTO items(nome,categoria,lotto,scorta_minima,scadenza,ubicazione,note,barcode,"
-                          "quantita,uid,synced) VALUES(?,?,?,?,?,?,?,?,0,?,1)", vals + [it["uid"]])
+                          "quantita,uid,synced,updated_at) VALUES(?,?,?,?,?,?,?,?,0,?,1,?)", vals + [it["uid"], ts])
                 added += 1
         for m in payload.get("movimenti", []):
             if c.execute("SELECT 1 FROM movimenti WHERE uid=?", (m["uid"],)).fetchone():
@@ -413,37 +438,46 @@ def apply_push(payload: dict) -> dict:
                       (item["id"], int(m["delta"]), m.get("motivo", ""), m.get("operatore", "") or "telefono",
                        m["uid"], m.get("created_at")))
             moves += 1
-    return {"added": added, "updated": updated, "movimenti": moves}
+    return {"added": added, "updated": updated, "movimenti": moves, "removed": removed}
 
 
 def snapshot() -> list:
     with connect() as c:
-        return [dict(uid=r["uid"], quantita=r["quantita"], **{k: r[k] for k in ITEM_FIELDS})
-                for r in c.execute("SELECT * FROM items")]
+        return [dict(uid=r["uid"], quantita=r["quantita"], updated_at=r["updated_at"],
+                     **{k: r[k] for k in ITEM_FIELDS}) for r in c.execute("SELECT * FROM items")]
 
 
-def apply_snapshot(items: list) -> None:
-    """Telefono: allinea l'elenco a quello del PC (salta gli articoli modificati nel frattempo)."""
-    uids = set()
+def apply_snapshot(items: list) -> int:
+    """Telefono: allinea l'elenco a quello del PC. Restituisce quante schede sono cambiate."""
+    uids, changed = set(), 0
     with connect() as c:
         for it in items:
             uids.add(it["uid"])
-            row = c.execute("SELECT id,synced FROM items WHERE uid=?", (it["uid"],)).fetchone()
+            ts = int(it.get("updated_at") or 0)
+            row = c.execute("SELECT id,synced,updated_at,quantita FROM items WHERE uid=?", (it["uid"],)).fetchone()
             vals = [it.get(k) for k in ITEM_FIELDS]
             if row:
-                # la scheda modificata nel frattempo non va sovrascritta; la quantità sì, più i movimenti ancora da inviare
                 pend = c.execute("SELECT COALESCE(SUM(delta),0) FROM movimenti WHERE item_id=? AND synced=0",
                                  (row["id"],)).fetchone()[0]
                 qty = max(0, it["quantita"] + pend)
-                if row["synced"]:
-                    c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,scorta_minima=?,scadenza=?,ubicazione=?,"
-                              "note=?,barcode=COALESCE(?,barcode),quantita=? WHERE uid=?", vals + [qty, it["uid"]])
-                else:
+                # scheda ancora da inviare e più recente di quella del PC: non si tocca
+                keep_local = (not row["synced"]) and row["updated_at"] > ts
+                if keep_local:
                     c.execute("UPDATE items SET quantita=? WHERE uid=?", (qty, it["uid"]))
+                else:
+                    c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,scorta_minima=?,scadenza=?,ubicazione=?,"
+                              "note=?,barcode=COALESCE(?,barcode),quantita=?,updated_at=?,synced=1 WHERE uid=?",
+                              vals + [qty, ts, it["uid"]])
+                if qty != row["quantita"] or (not keep_local and ts != row["updated_at"]):
+                    changed += 1
             else:
                 vals[-1] = vals[-1] or ""
                 c.execute("INSERT INTO items(nome,categoria,lotto,scorta_minima,scadenza,ubicazione,note,barcode,"
-                          "quantita,uid,synced) VALUES(?,?,?,?,?,?,?,?,?,?,1)", vals + [it["quantita"], it["uid"]])
+                          "quantita,uid,synced,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,1,?)",
+                          vals + [it["quantita"], it["uid"], ts])
+                changed += 1
         for r in c.execute("SELECT id,uid FROM items WHERE synced=1").fetchall():
             if r["uid"] not in uids:  # eliminato sul PC
                 c.execute("DELETE FROM items WHERE id=?", (r["id"],))
+                changed += 1
+    return changed

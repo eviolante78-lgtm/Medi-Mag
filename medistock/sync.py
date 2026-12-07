@@ -68,7 +68,7 @@ class Handler(BaseHTTPRequestHandler):
             state["error"] = str(e)
             return self._send(400, {"ok": False, "error": f"Dati non validi: {e}"})
         state.update(last=datetime.now(), error="", counter=state["counter"] + 1,
-                     summary=f"{res['added']} nuovi articoli, {res['updated']} aggiornati, {res['movimenti']} movimenti")
+                     summary=f"{res['added']} nuovi articoli, {res['updated']} aggiornati, {res['movimenti']} movimenti, {res['removed']} eliminati")
         self._send(200, {"ok": True, "applied": res, "items": db.snapshot()})
 
 
@@ -115,15 +115,25 @@ def test_connection(url, code):
     return r.get("ambulatorio", "")
 
 
+_lock = threading.Lock()
+
+
+def configured() -> bool:
+    return bool(db.get_setting("sync_url") and db.get_setting("sync_code"))
+
+
 def push_to_pc():
-    """Telefono: invia le novità al PC e riallinea l'elenco. Restituisce un messaggio."""
+    """Telefono: sincronizza nei due sensi (invia le novità, riceve quelle del PC).
+    Restituisce (messaggio, numero di schede cambiate dal PC)."""
     url, code = normalize_url(db.get_setting("sync_url")), db.get_setting("sync_code")
     if not url or not code:
         raise RuntimeError("Imposta indirizzo e codice del PC in Impostazioni")
-    payload = db.build_push_payload()
-    r = _request(url, code, "/sync", payload, timeout=30)
-    db.mark_pushed(payload)
-    db.apply_snapshot(r["items"])
-    db.set_setting("last_sync", datetime.now().strftime("%d/%m/%Y %H:%M"))
+    with _lock:
+        payload = db.build_push_payload()
+        r = _request(url, code, "/sync", payload, timeout=30)
+        db.mark_pushed(payload)
+        changed = db.apply_snapshot(r["items"])
+        db.set_setting("last_sync", datetime.now().strftime("%d/%m/%Y %H:%M"))
     a = r["applied"]
-    return f"Inviato al PC: {a['added']} nuovi articoli, {a['movimenti']} movimenti"
+    sent = a["added"] + a["updated"] + a["movimenti"] + a.get("removed", 0)
+    return f"Sincronizzato: {sent} inviati al PC, {changed} aggiornati dal PC", changed

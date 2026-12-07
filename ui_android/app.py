@@ -48,8 +48,28 @@ def label(text, size=15, bold=False, color=DARK, h=None, **kw):
 
 
 def field(text="", hint="", h=44, **kw):
+    """Casella di testo con il testo centrato in verticale (padding calcolato sull'altezza)."""
+    fs = sp(15)
+    py = max(dp(6), (dp(h) - fs * 1.3) / 2)
+    kw.setdefault("padding", [dp(10), py, dp(10), py])
     return TextInput(text=str(text), hint_text=hint, multiline=False, size_hint_y=None, height=dp(h),
-                     font_size=sp(15), write_tab=False, **kw)
+                     font_size=fs, write_tab=False, hint_text_color=(0.6, 0.65, 0.72, 1), **kw)
+
+
+def wrap_label(text, size=13, bold=False, color=DARK, pad=4):
+    """Etichetta a più righe: l'altezza segue il testo, così non viene mai tagliata."""
+    lb = label(text, size, bold, color)
+    lb.size_hint_y = None
+    lb.valign = "top"
+    lb.bind(texture_size=lambda w, ts: setattr(w, "height", ts[1] + dp(pad)))
+    return lb
+
+
+def labeled(g, title, hint=None):
+    """Titolo del campo + (facoltativo) suggerimento in grigio, tutto sopra la casella."""
+    g.add_widget(wrap_label(title, 14, True))
+    if hint:
+        g.add_widget(wrap_label(hint, 12, False, "#64748b", pad=2))
 
 
 class Card(BoxLayout):
@@ -173,8 +193,35 @@ class MediStockApp(App):
             nav.add_widget(btn(name, fn, DARK, 54))
         root.add_widget(nav)
         self.search_text, self.cat = "", "Tutti"
+        self._syncing = False
         self.show_dash()
+        Clock.schedule_interval(lambda dt: self.auto_sync(), 30)   # le modifiche fatte sul PC arrivano da sole
+        Clock.schedule_once(lambda dt: self.auto_sync(), 2)
         return root
+
+    def auto_sync(self):
+        """Sincronizzazione silenziosa in background (se il PC è configurato e raggiungibile)."""
+        if self._syncing or not sync.configured():
+            return
+        self._syncing = True
+
+        def work():
+            try:
+                _, changed = sync.push_to_pc()
+            except Exception:
+                changed = 0   # PC spento o fuori rete: si riprova al prossimo giro
+            Clock.schedule_once(lambda dt: done(changed))
+
+        def done(changed):
+            self._syncing = False
+            if changed and not self._popup_open():
+                self._auto_refresh()
+
+        threading.Thread(target=work, daemon=True).start()
+
+    @staticmethod
+    def _popup_open():
+        return any(isinstance(c, Popup) for c in Window.children)
 
     def _scroll(self):
         sv = ScrollView()
@@ -408,15 +455,15 @@ class MediStockApp(App):
 
     def _update_sync_btn(self):
         n = db.pending_count()
-        self.sync_btn.text = f"Invia al PC ({n} da inviare)" if n else "Invia al PC (tutto sincronizzato)"
+        self.sync_btn.text = f"Sincronizza con il PC ({n} da inviare)" if n else "Sincronizza con il PC (tutto aggiornato)"
 
     def do_sync(self):
-        self.sync_btn.text = "Invio in corso..."
+        self.sync_btn.text = "Sincronizzazione in corso..."
         self.sync_btn.disabled = True
 
         def work():
             try:
-                msg, ok = sync.push_to_pc(), True
+                msg, ok = sync.push_to_pc()[0], True
             except Exception as e:
                 msg, ok = str(e), False
             Clock.schedule_once(lambda dt: done(msg, ok))
@@ -424,7 +471,7 @@ class MediStockApp(App):
         def done(msg, ok):
             self.sync_btn.disabled = False
             info("Sincronizzazione" if ok else "Non riuscita", msg)
-            self._refresh_current()
+            self._auto_refresh()
 
         threading.Thread(target=work, daemon=True).start()
 
@@ -497,12 +544,21 @@ class MediStockApp(App):
         box.add_widget(btn("Chiudi", p.dismiss, "#94a3b8"))
         p.open()
 
+    def _auto_refresh(self):
+        """Ridisegna la pagina dopo una modifica arrivata dal PC, senza cambiare schermata."""
+        if self.header.text == "Magazzino":
+            self._update_sync_btn()
+            self._fill_list()
+        elif self.header.text == "Dashboard":
+            self.show_dash()
+
     def _refresh_current(self):
         if self.header.text == "Magazzino":
             self._update_sync_btn()
             self._fill_list()
         else:
             self.show_dash()
+        self.auto_sync()   # ogni modifica locale parte subito verso il PC, se raggiungibile
 
     def item_form(self, item_id):
         it = db.get_item(item_id) if item_id else {}
@@ -511,6 +567,37 @@ class MediStockApp(App):
         g.bind(minimum_height=g.setter("height"))
         sv.add_widget(g)
         ins = {}
+        bc = {"v": it.get("barcode", "") or ""}
+        bc_lbl = wrap_label("", 12, False, "#64748b", pad=2)
+
+        def show_bc():
+            bc_lbl.text = ("Codice associato: " + bc["v"].replace("|", ", ")) if bc["v"] else "Nessun codice a barre associato"
+
+        def on_form_scan(raw):
+            code = db.norm_code(raw)
+            gs1 = db.parse_gs1(raw)
+            bc["v"] = "|".join(dict.fromkeys([c for c in bc["v"].split("|") if c] + [code]))
+            show_bc()
+            known = [i for i in db.find_by_barcode(raw) if i["id"] != item_id]
+            notes = []
+            if known:   # prodotto già noto: si precompila e si compila solo il nuovo lotto/scadenza
+                if not ins["nome"].text.strip():
+                    ins["nome"].text = known[0]["nome"]
+                    cat.text = known[0]["categoria"]
+                notes.append(f"Codice già presente: {known[0]['nome']}.")
+            if gs1.get("scadenza"):
+                ins["scadenza"].text = db.fmt_date(gs1["scadenza"])
+                notes.append("Scadenza letta dal codice.")
+            if gs1.get("lotto"):
+                ins["lotto"].text = gs1["lotto"]
+                notes.append("Lotto letto dal codice.")
+            if notes:
+                info("Codice letto", "\n".join(notes))
+
+        g.add_widget(btn("Scansiona QR / codice a barre", lambda: scanner.scan(on_form_scan, lambda m: info("Scansione", m)),
+                         "#ea580c", 52))
+        g.add_widget(bc_lbl)
+        show_bc()
         for lbl, key, default in [("Nome materiale *", "nome", ""), ("Scadenza (gg/mm/aaaa)", "scadenza", ""),
                                   ("Quantità", "quantita", "1"), ("Lotto (facoltativo)", "lotto", "")]:
             g.add_widget(label(lbl, 13, h=22))
@@ -536,7 +623,7 @@ class MediStockApp(App):
             v = {k: w.text for k, w in ins.items()}
             # campi gestiti dal PC: sul telefono si conservano i valori esistenti
             v.update(scorta_minima=it.get("scorta_minima", 5), ubicazione=it.get("ubicazione", ""), note=it.get("note", ""),
-                     barcode=it.get("barcode", ""))
+                     barcode=bc["v"])
             try:
                 if item_id:
                     db.update_item(item_id, categoria=cat.text, **v)
@@ -574,25 +661,44 @@ class MediStockApp(App):
         sv, g = self._scroll()
         self.set_in = {}
 
-        def add(lbl, key, **kw):
-            g.add_widget(label(lbl, 13, h=22))
+        def add(title, key, sub=None, **kw):
+            labeled(g, title, sub)
             w = field(s.get(key, ""), **kw)
             self.set_in[key] = w
             g.add_widget(w)
 
-        g.add_widget(label("Collegamento al PC", 16, True, h=30))
-        g.add_widget(label("Sul PC apri MediStock > Impostazioni > Sincronizzazione: troverai indirizzo e codice. "
-                           "Telefono e PC devono essere sullo stesso Wi-Fi.", 13, h=64))
-        add("Indirizzo del PC (es. 192.168.1.20:8765)", "sync_url")
-        add("Codice di abbinamento", "sync_code")
-        add("Il tuo nome (registrato nei movimenti)", "responsabile")
+        g.add_widget(wrap_label("Collegamento al PC", 17, True))
+        g.add_widget(wrap_label("Telefono e PC devono essere sullo stesso Wi-Fi. Sul PC apri MediStock > Impostazioni "
+                                "> Sincronizzazione e inquadra il QR code qui sotto: nient'altro da scrivere.", 13, False, "#475569"))
+        g.add_widget(btn("Scansiona il QR code del PC", self.scan_pairing, "#ea580c", 56))
+        g.add_widget(wrap_label("Oppure inserisci i dati a mano", 14, True, "#475569"))
+        add("Indirizzo del PC", "sync_url", "Lo trovi sul PC, per esempio 192.168.1.20:8765", hint="192.168.1.20:8765")
+        add("Codice di abbinamento", "sync_code", "Lo trovi sul PC, per esempio K7M2-9QXA", hint="K7M2-9QXA")
+        add("Il tuo nome", "responsabile", "Verrà registrato nei movimenti")
         g.add_widget(btn("Salva e verifica collegamento", self.save_settings, "#16a34a"))
-        g.add_widget(label(f"Ultimo invio: {s.get('last_sync') or 'mai'}\nMediStock v{__version__}", 13, h=44))
+        g.add_widget(wrap_label(f"Ultima sincronizzazione: {s.get('last_sync') or 'mai'}\nMediStock v{__version__}",
+                                13, False, "#64748b"))
         self._set("Impostazioni", sv)
 
-    def save_settings(self):
-        for k, w in self.set_in.items():
-            db.set_setting(k, w.text.strip())
+    def scan_pairing(self):
+        scanner.scan(self._on_pair_scanned, lambda m: info("Scansione", m))
+
+    def _on_pair_scanned(self, raw):
+        from medistock import pairing
+        try:
+            url, code = pairing.parse_uri(raw)
+        except ValueError as e:
+            return info("QR non valido", str(e))
+        db.set_setting("sync_url", url)
+        db.set_setting("sync_code", code)
+        if self.header.text == "Impostazioni":
+            self.show_settings()
+        self.save_settings(first_sync=True)
+
+    def save_settings(self, first_sync=False):
+        for k, w in getattr(self, "set_in", {}).items():
+            if w.text.strip() or k == "responsabile":
+                db.set_setting(k, w.text.strip())
         url, code = db.get_setting("sync_url"), db.get_setting("sync_code")
         if not url or not code:
             info("Salvato", "Impostazioni salvate. Inserisci indirizzo e codice per collegarti al PC.")
@@ -602,6 +708,8 @@ class MediStockApp(App):
             try:
                 name = sync.test_connection(url, code)
                 msg, ok = "Collegato al PC" + (f" ({name})" if name else ""), True
+                if first_sync:   # primo allineamento subito dopo l'abbinamento
+                    msg += "\n" + sync.push_to_pc()[0]
             except Exception as e:
                 msg, ok = str(e), False
             Clock.schedule_once(lambda dt: info("Collegamento" if ok else "Non riuscito", msg))

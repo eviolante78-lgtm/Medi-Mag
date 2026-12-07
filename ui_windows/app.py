@@ -7,7 +7,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from medistock import __version__, cal, db, sync
+from medistock import __version__, cal, db, pairing, providers, sync
 from medistock.alerts import get_alerts, item_status
 from medistock.export import export_items_csv
 from medistock.mailer import send_alerts
@@ -38,12 +38,23 @@ class App(ctk.CTk):
         self.title(f"MediStock - Magazzino Ambulatorio v{__version__}")
         self.geometry("1280x760")
         self.minsize(1000, 600)
+        try:  # all'avvio la finestra occupa tutto lo schermo; F11 = schermo intero vero, Esc per uscirne
+            self.state("zoomed")
+        except Exception:
+            pass
+        self._full = False
+        self.bind("<F11>", lambda e: self._toggle_full())
+        self.bind("<Escape>", lambda e: self._toggle_full(False) if self._full else None)
         db.init_db()
         self._build()
         self.show("dash")
         self.server = sync.start_server()
         self._seen_sync = 0
         self.after(2000, self._poll_sync)
+
+    def _toggle_full(self, on=None):
+        self._full = (not self._full) if on is None else on
+        self.attributes("-fullscreen", self._full)
 
     # ---------- struttura ----------
     def _build(self):
@@ -339,17 +350,38 @@ class App(ctk.CTk):
         self.email_entry.bind("<Return>", lambda e: self._add_email())
         self.emails = db.get_alert_emails()
         self._render_chips()
-        group(c, "Server di invio (SMTP)")
-        field(c, "Host (es. smtp.gmail.com)", "smtp_host")
-        field(c, "Porta (587 STARTTLS, 465 SSL)", "smtp_port")
-        field(c, "Utente", "smtp_user")
-        field(c, "Password (per Gmail: password per le app)", "smtp_pass", show="•")
-        field(c, "Mittente (vuoto = utente)", "smtp_from")
-        ctk.CTkButton(c, text="Invia email di prova", fg_color="#475569", command=self._test_email).pack(anchor="w", pady=(GAP_ITEM, GAP_ITEM))
+        group(c, "Account di invio")
+        note(c, "Scegli il tuo gestore di posta: server e porta si impostano da soli. "
+                "Ti servono solo l'indirizzo email e la password.")
+        row = ctk.CTkFrame(c, fg_color="transparent")
+        row.pack(fill="x", pady=(0, GAP_ITEM))
+        ctk.CTkLabel(row, text="Gestore di posta", font=("Segoe UI", 12)).pack(anchor="w", pady=(0, GAP_LABEL))
+        cur = providers.current(s.get("smtp_host", ""), s.get("smtp_port", ""))
+        if cur == providers.CUSTOM and not s.get("smtp_host"):
+            cur = providers.guess_from_email(s.get("smtp_user", ""))
+        self.prov_var = ctk.StringVar(value=cur)
+        ctk.CTkOptionMenu(row, variable=self.prov_var, values=list(providers.PROVIDERS), width=420,
+                          command=self._on_provider).pack(anchor="w")
+        self.prov_note = ctk.CTkLabel(c, text="", font=("Segoe UI", 12), justify="left", wraplength=520,
+                                      text_color="#475569")
+        self.prov_note.pack(anchor="w", pady=(0, GAP_ITEM))
+        field(c, "Indirizzo email (nome utente)", "smtp_user")
+        field(c, "Password (Gmail/Yahoo/iCloud: password per le app)", "smtp_pass", show="•")
+        self.adv = ctk.CTkFrame(c, fg_color="transparent", height=1)
+        field(self.adv, "Server SMTP (host)", "smtp_host")
+        field(self.adv, "Porta (465 SSL, 587 STARTTLS)", "smtp_port")
+        field(self.adv, "Mittente (vuoto = indirizzo email)", "smtp_from")
+        self.test_btn = ctk.CTkButton(c, text="Invia email di prova", fg_color="#475569", command=self._test_email)
+        self.test_btn.pack(anchor="w", pady=(GAP_ITEM, GAP_ITEM))
+        self._on_provider(cur, keep=True)
 
         e = section("Sincronizzazione con il telefono")
-        note(e, "Sul telefono, in Impostazioni, inserisci questi due dati (stesso Wi-Fi del PC).")
-        self.lbl_addr = ctk.CTkLabel(e, text="", font=("Consolas", 18, "bold"), justify="left")
+        note(e, "Sul telefono (stesso Wi-Fi del PC) apri MediStock > Impostazioni e premi \"Scansiona il QR code del PC\": "
+                "inquadra il codice qui sotto e il collegamento si fa da solo, senza scrivere nulla.")
+        self.lbl_qr = ctk.CTkLabel(e, text="")
+        self.lbl_qr.pack(anchor="w", pady=(0, GAP_ITEM))
+        note(e, "Solo se il QR non funziona, inserisci a mano questi due dati sul telefono:")
+        self.lbl_addr = ctk.CTkLabel(e, text="", font=("Consolas", 16, "bold"), justify="left")
         self.lbl_addr.pack(anchor="w", pady=(0, GAP_ITEM))
         self._show_pairing()
         ctk.CTkButton(e, text="Genera nuovo codice", fg_color="#475569", width=160,
@@ -361,7 +393,24 @@ class App(ctk.CTk):
         note(d, f"Versione {__version__}\nDati salvati in: {db.db_path()}")
         ctk.CTkButton(f, text="💾 Salva impostazioni", fg_color="#2563eb", command=self._save_settings).pack(anchor="e")
 
+    def _on_provider(self, name, keep=False):
+        host, port, hint = providers.get(name)
+        if name != providers.CUSTOM and not keep:
+            self.set_vars["smtp_host"].set(host)
+            self.set_vars["smtp_port"].set(str(port))
+        self.prov_note.configure(text=hint)
+        if name == providers.CUSTOM:
+            self.adv.pack(fill="x", before=self.test_btn)
+        else:
+            self.adv.pack_forget()
+
     def _show_pairing(self):
+        try:
+            img = pairing.qr_image(pairing.pairing_uri())
+            self._qr_img = ctk.CTkImage(light_image=img, size=(220, 220))
+            self.lbl_qr.configure(image=self._qr_img, text="")
+        except Exception as ex:  # pacchetto qrcode assente: resta il codice scritto
+            self.lbl_qr.configure(image=None, text=f"(QR non disponibile: {ex})")
         err = sync.state["error"]
         self.lbl_addr.configure(text=(f"Indirizzo: {sync.pc_address()}\nCodice:    {db.get_setting('sync_token')}"
                                       + (f"\n⚠ {err}" if err else "")))
