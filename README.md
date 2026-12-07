@@ -7,7 +7,7 @@ App per **Windows (.exe)** e **Android (.apk)** per gestire farmaci e materiali 
 - **Carico / scarico** con motivo e operatore; storico movimenti (Windows) e giacenza mai negativa
 - Dashboard: scaduti, in scadenza entro 30/60 giorni, sotto scorta minima (evidenziati a colori)
 - **Calendario scadenze** (telefono e PC): giorni colorati per scaduto / entro 30 giorni / oltre, con elenco dei materiali del giorno; selettore data con scorciatoie (+6 mesi, +1 anno, +2, +3, fine mese) nell'inserimento
-- **In uso (telefono):** il pulsante arancione apre la fotocamera; scansioni il prodotto iniziato e, dopo la conferma, viene scaricato 1 pezzo con motivo "In uso" (si parte dalla confezione che scade prima). Un codice mai visto si associa una volta a un articolo esistente; senza fotocamera si sceglie dall'elenco. La scheda resta nell'archivio anche a giacenza 0.
+- **In uso (telefono):** il pulsante arancione apre la fotocamera; scansioni il prodotto iniziato e, dopo la conferma, viene scaricato 1 pezzo con motivo "In uso" (si parte dalla confezione che scade prima). Il popup mostra la scadenza più prossima di quel prodotto, con lotto, ubicazione e altri lotti; se il codice è un DataMatrix con scadenza e lotto, avvisa quando la confezione che hai in mano scade dopo un'altra, o se la scadenza è già superata. Un codice mai visto si associa una volta a un articolo esistente; senza fotocamera si sceglie dall'elenco. La scheda resta nell'archivio anche a giacenza 0.
 - Ricerca per nome, lotto, ubicazione; filtro per categoria
 - Esportazione CSV per Excel (Windows)
 - Impostazioni: dati ambulatorio, responsabile, destinatari alert, server SMTP, email di prova
