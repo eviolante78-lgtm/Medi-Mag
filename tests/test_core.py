@@ -167,3 +167,40 @@ def test_expiries_by_day():
     assert set(e) == {2, 15}
     assert e[2]["status"] == "scaduto" and e[15]["status"] == "30gg" and len(e[15]["items"]) == 2
     assert cal.status_of("2027-03-01", date(2026, 12, 6)) == "oltre"
+
+
+# ---------- codici a barre ----------
+def test_norm_code():
+    assert db.norm_code("8033218472005") == db.norm_code("08033218472005") == "8033218472005"   # EAN-13 = GTIN-14
+    assert db.norm_code("]d2010803321847200517261231\x1d10AB123") == "8033218472005"            # DataMatrix GS1
+    assert db.norm_code("010803321847200517261231") == "8033218472005"
+    assert db.norm_code(" a012345678 ") == "A012345678"                                          # Code 39 (AIC)
+    assert db.norm_code("") == ""
+
+
+def test_find_and_associate_barcode():
+    a = db.add_item("Tachipirina lotto vecchio", quantita=2, scadenza="01/02/2027", barcode="8033218472005")
+    b = db.add_item("Tachipirina lotto nuovo", quantita=5, scadenza="01/09/2028", barcode="08033218472005")
+    c = db.add_item("Garze", quantita=9)
+    assert [i["id"] for i in db.find_by_barcode("8033218472005")] == [a, b]  # prima a scadere per primo
+    db.move_stock(a, -2, "uso")
+    assert [i["id"] for i in db.find_by_barcode("8033218472005")] == [b, a]  # esaurito in fondo
+    assert db.find_by_barcode("999") == []
+    db.add_barcode(c, "]d2010999000011122217271231")  # associazione di un codice nuovo
+    assert db.find_by_barcode("09990000111222")[0]["id"] == c       # stesso GTIN scritto come GTIN-14
+    db.add_barcode(c, "A012345678")
+    assert db.get_item(c)["barcode"] == "9990000111222|A012345678"
+    assert db.get_items("A012345")[0]["id"] == c  # ricerca anche per codice
+
+
+def test_sync_carries_barcode_and_old_payload_keeps_it():
+    pay = {"items": [{"uid": "u9", "nome": "X", "categoria": "Farmaco", "lotto": "", "scorta_minima": 1,
+                      "scadenza": None, "ubicazione": "", "note": "", "barcode": "12345"}],
+           "movimenti": []}
+    db.apply_push(pay)
+    assert db.get_items()[0]["barcode"] == "12345"
+    del pay["items"][0]["barcode"]           # telefono con versione vecchia: non deve azzerare il codice
+    pay["items"][0]["nome"] = "X2"
+    db.apply_push(pay)
+    it = db.get_items()[0]
+    assert it["nome"] == "X2" and it["barcode"] == "12345"

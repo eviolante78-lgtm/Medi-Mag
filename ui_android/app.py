@@ -20,6 +20,7 @@ from kivy.utils import get_color_from_hex as hexc
 from datetime import date
 
 from medistock import __version__, cal, db, sync
+from ui_android import scanner
 from medistock.alerts import get_alerts, item_status
 
 Window.softinput_mode = "below_target"
@@ -62,11 +63,17 @@ class Card(BoxLayout):
         self._r.pos, self._r.size = self.pos, self.size
 
 
+def mk_popup(title, content, **kw):
+    """Popup chiaro: lo sfondo scuro predefinito di Kivy rendeva illeggibile il testo scuro."""
+    return Popup(title=title, content=content, background="", background_color=hexc("#ffffff"),
+                 title_color=hexc(DARK), separator_color=hexc(PRIMARY), title_size=sp(17), **kw)
+
+
 def info(title, msg):
     box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(10))
     lb = label(msg, 15)
     box.add_widget(lb)
-    p = Popup(title=title, content=box, size_hint=(0.88, 0.4))
+    p = mk_popup(title, box, size_hint=(0.88, 0.4))
     box.add_widget(btn("OK", p.dismiss))
     p.open()
 
@@ -116,7 +123,7 @@ def pick_date(initial_iso, on_pick):
     st = {"y": start.year, "m": start.month}
     box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
     holder = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
-    p = Popup(title="Scegli la scadenza", content=box, size_hint=(0.96, 0.9))
+    p = mk_popup("Scegli la scadenza", box, size_hint=(0.96, 0.9))
 
     def choose(d):
         on_pick(date(d.year, d.month, d.day).strftime("%d/%m/%Y"))
@@ -128,8 +135,8 @@ def pick_date(initial_iso, on_pick):
 
     def draw():
         holder.clear_widgets()
-        grid = month_grid(st["y"], st["m"], lambda d: choose(date(st["y"], st["m"], d)), head_color="#cbd5e1")
-        holder.add_widget(nav_header(st["y"], st["m"], shift, color="#ffffff"))
+        grid = month_grid(st["y"], st["m"], lambda d: choose(date(st["y"], st["m"], d)), head_color="#64748b")
+        holder.add_widget(nav_header(st["y"], st["m"], shift))
         holder.add_widget(grid)
         holder.height = dp(44) + dp(4) + grid.height
 
@@ -193,6 +200,7 @@ class MediStockApp(App):
             c.add_widget(label(str(n), 30, True))
             c.add_widget(label(name, 14))
             kpis.add_widget(c)
+        g.add_widget(self._uso_button())
         g.add_widget(kpis)
         titles = {"scaduti": "SCADUTI", "30gg": "SCADENZA ENTRO 30 GIORNI", "60gg": "SCADENZA ENTRO 60 GIORNI",
                   "sotto_scorta": "SOTTO SCORTA MINIMA"}
@@ -208,6 +216,104 @@ class MediStockApp(App):
 
     def _amb_name(self):
         return db.get_setting("nome_ambulatorio") or "MediStock"
+
+    # ---------- in uso (scansione) ----------
+    def _uso_button(self):
+        return btn("IN USO: scansiona il prodotto iniziato", self.start_in_uso, "#ea580c", 54)
+
+    def start_in_uso(self):
+        scanner.scan(self._on_scanned, self._scan_failed)
+
+    def _scan_failed(self, msg):
+        # senza fotocamera si sceglie il prodotto dall'elenco
+        info("Scansione non riuscita", msg + "\n\nScegli il prodotto dall'elenco.")
+        Clock.schedule_once(lambda dt: self.pick_item("Quale prodotto è in uso?", self.confirm_in_uso), 0.3)
+
+    def _on_scanned(self, raw):
+        found = db.find_by_barcode(raw)
+        if not found:
+            return self.unknown_code(raw)
+        available = [i for i in found if i["quantita"] > 0]
+        if not available:
+            return info("Esaurito", f"{found[0]['nome']}: giacenza 0, nulla da scaricare.")
+        self.confirm_in_uso(available[0])
+
+    def unknown_code(self, raw):
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        box.add_widget(label(f"Codice non in archivio:\n{db.norm_code(raw)}\n\nAssocialo a un articolo già presente: "
+                             "le prossime volte verrà riconosciuto da solo.", 15))
+        p = mk_popup("Prodotto sconosciuto", box, size_hint=(0.92, 0.55))
+
+        def associate():
+            p.dismiss()
+            self.pick_item("A quale articolo appartiene?", lambda it: (db.add_barcode(it["id"], raw), self.confirm_in_uso(it)))
+
+        box.add_widget(btn("Associa a un articolo", associate, "#2563eb"))
+        box.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
+        p.open()
+
+    def pick_item(self, title, on_pick):
+        """Elenco con ricerca per scegliere un articolo."""
+        box = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(6))
+        search = field("", "Cerca nome, lotto, codice")
+        box.add_widget(search)
+        sv, g = self._scroll()
+        box.add_widget(sv)
+        p = mk_popup(title, box, size_hint=(0.95, 0.9))
+
+        def choose(it):
+            p.dismiss()
+            on_pick(it)
+
+        def fill(*_):
+            g.clear_widgets()
+            for it in db.get_items(search.text.strip())[:40]:
+                b = Button(text=f"{it['nome']}\nQtà {it['quantita']}  |  Lotto {it['lotto'] or '-'}  |  Scad. {db.fmt_date(it['scadenza']) or '-'}",
+                           size_hint_y=None, height=dp(64), halign="left", valign="middle", background_normal="",
+                           background_color=hexc("#e2e8f0"), color=hexc(DARK), font_size=sp(14))
+                b.bind(size=lambda w, v: setattr(w, "text_size", (v[0] - dp(16), v[1])))
+                b.bind(on_release=lambda _w, it=it: choose(it))
+                g.add_widget(b)
+            if not g.children:
+                g.add_widget(label("Nessun articolo trovato.", 14, h=30))
+
+        search.bind(text=fill)
+        fill()
+        box.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
+        p.open()
+
+    def confirm_in_uso(self, it):
+        it = db.get_item(it["id"])
+        if it["quantita"] <= 0:
+            return info("Esaurito", f"{it['nome']}: giacenza 0, nulla da scaricare.")
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        box.add_widget(label(f"{it['nome']}\nLotto {it['lotto'] or '-'}  |  Scad. {db.fmt_date(it['scadenza']) or '-'}\n\n"
+                             f"Giacenza: {it['quantita']}  >  {it['quantita'] - 1}", 16, True))
+        p = mk_popup("Segna come IN USO", box, size_hint=(0.92, 0.5))
+
+        def ok():
+            try:
+                db.move_stock(it["id"], -1, "In uso", db.get_setting("responsabile"))
+            except ValueError as e:
+                p.dismiss()
+                return info("Errore", str(e))
+            p.dismiss()
+            self._after_in_uso(db.get_item(it["id"]))
+
+        box.add_widget(btn("Conferma: in uso", ok, "#ea580c"))
+        box.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
+        p.open()
+
+    def _after_in_uso(self, it):
+        self._refresh_current()
+        box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        low = it["quantita"] <= it["scorta_minima"]
+        box.add_widget(label(f"{it['nome']}\nRimasti in magazzino: {it['quantita']}"
+                             + ("\nSotto la scorta minima." if low else ""), 16, True))
+        p = mk_popup("Registrato", box, size_hint=(0.92, 0.42))
+        box.add_widget(btn("Scansiona un altro", lambda: (p.dismiss(), self.start_in_uso()), "#ea580c"))
+        box.add_widget(btn("Chiudi", p.dismiss, "#94a3b8"))
+        p.open()
 
     # ---------- calendario ----------
     def show_cal(self, year=None, month=None, day=None):
@@ -247,7 +353,7 @@ class MediStockApp(App):
         cats.bind(text=lambda w, v: self._on_cat(v))
         self.list_sv, self.list_g = self._scroll()
         self.sync_btn = btn("", self.do_sync, "#7c3aed", 46)
-        self._set("Magazzino", top, cats, self.list_sv, self.sync_btn)
+        self._set("Magazzino", top, cats, self._uso_button(), self.list_sv, self.sync_btn)
         self._update_sync_btn()
         self._fill_list()
 
@@ -320,7 +426,7 @@ class MediStockApp(App):
         box.add_widget(qty)
         motivo = field("", "Motivo (opz.)")
         box.add_widget(motivo)
-        p = Popup(title="Carico / Scarico", content=box, size_hint=(0.92, 0.7))
+        p = mk_popup("Carico / Scarico", box, size_hint=(0.92, 0.7))
 
         def do(sign):
             try:
@@ -375,12 +481,13 @@ class MediStockApp(App):
         g.add_widget(label("Categoria", 13, h=22))
         cat = Spinner(text=it.get("categoria", "Farmaco"), values=db.CATEGORIE, size_hint_y=None, height=dp(44))
         g.add_widget(cat)
-        p = Popup(title="Modifica articolo" if item_id else "Nuovo articolo", content=sv, size_hint=(0.95, 0.92))
+        p = mk_popup("Modifica articolo" if item_id else "Nuovo articolo", sv, size_hint=(0.95, 0.92))
 
         def save():
             v = {k: w.text for k, w in ins.items()}
             # campi gestiti dal PC: sul telefono si conservano i valori esistenti
-            v.update(scorta_minima=it.get("scorta_minima", 5), ubicazione=it.get("ubicazione", ""), note=it.get("note", ""))
+            v.update(scorta_minima=it.get("scorta_minima", 5), ubicazione=it.get("ubicazione", ""), note=it.get("note", ""),
+                     barcode=it.get("barcode", ""))
             try:
                 if item_id:
                     db.update_item(item_id, categoria=cat.text, **v)

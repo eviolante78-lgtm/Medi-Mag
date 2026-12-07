@@ -56,6 +56,7 @@ def init_db() -> None:
             scadenza TEXT,
             ubicazione TEXT DEFAULT '',
             note TEXT DEFAULT '',
+            barcode TEXT DEFAULT '',
             uid TEXT,
             synced INTEGER NOT NULL DEFAULT 0,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -76,6 +77,8 @@ def init_db() -> None:
         cols = {r["name"] for r in c.execute("PRAGMA table_info(items)")}
         if "ubicazione" not in cols:
             c.execute("ALTER TABLE items ADD COLUMN ubicazione TEXT DEFAULT ''")
+        if "barcode" not in cols:  # v1.2: codici a barre associati all'articolo (separati da |)
+            c.execute("ALTER TABLE items ADD COLUMN barcode TEXT DEFAULT ''")
         # migrazione a v1.1: identificatori univoci per la sincronizzazione
         for table in ("items", "movimenti"):
             cols = {r["name"] for r in c.execute(f"PRAGMA table_info({table})")}
@@ -162,8 +165,46 @@ def set_alert_emails(emails: list) -> None:
     set_setting("alert_emails", json.dumps(list(dict.fromkeys(emails))))
 
 
+# ---------- codici a barre ----------
+def norm_code(raw: str) -> str:
+    """Normalizza un codice letto: EAN/UPC/GTIN -> solo cifre senza zeri iniziali (così EAN-13 e GTIN-14
+    coincidono); DataMatrix GS1 -> si estrae il GTIN (AI 01); altro (es. Code 39 AIC) -> maiuscolo."""
+    raw = (raw or "").strip()
+    if raw.startswith("]d2") or raw.startswith("]C1"):
+        raw = raw[3:]
+    if len(raw) >= 16 and raw.startswith("01") and raw[2:16].isdigit():
+        raw = raw[2:16]
+    if raw.isdigit():
+        return raw.lstrip("0") or "0"
+    return raw.upper()
+
+
+def _codes(item: dict) -> set:
+    return {c for c in (item.get("barcode") or "").split("|") if c}
+
+
+def find_by_barcode(raw: str) -> list:
+    """Articoli con quel codice: prima quelli disponibili, poi per scadenza più vicina (primo a scadere)."""
+    code = norm_code(raw)
+    if not code:
+        return []
+    found = [it for it in get_items() if code in _codes(it)]
+    found.sort(key=lambda i: i["quantita"] <= 0)  # ordinamento stabile: la scadenza resta quella di get_items
+    return found
+
+
+def add_barcode(item_id: int, raw: str) -> None:
+    code = norm_code(raw)
+    it = get_item(item_id)
+    if not it or not code:
+        raise ValueError("Articolo o codice non validi")
+    codes = _codes(it) | {code}
+    with connect() as c:
+        c.execute("UPDATE items SET barcode=?, synced=0 WHERE id=?", ("|".join(sorted(codes)), item_id))
+
+
 # ---------- articoli ----------
-def _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note):
+def _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note, barcode=""):
     nome = (nome or "").strip()
     if not nome:
         raise ValueError("Il nome è obbligatorio")
@@ -175,16 +216,17 @@ def _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubica
     if quantita < 0 or scorta_minima < 0:
         raise ValueError("Quantità e scorta minima non possono essere negative")
     return (nome, categoria or "Farmaco", (lotto or "").strip(), quantita, scorta_minima,
-            parse_date(scadenza), (ubicazione or "").strip(), (note or "").strip())
+            parse_date(scadenza), (ubicazione or "").strip(), (note or "").strip(),
+            "|".join(dict.fromkeys(norm_code(c) for c in (barcode or "").replace(";", "|").split("|") if c.strip())))
 
 
 def add_item(nome, categoria="Farmaco", lotto="", quantita=0, scorta_minima=5,
-             scadenza="", ubicazione="", note="", operatore="") -> int:
-    vals = _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note)
+             scadenza="", ubicazione="", note="", operatore="", barcode="") -> int:
+    vals = _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note, barcode)
     with connect() as c:
         cur = c.execute(
-            "INSERT INTO items(nome,categoria,lotto,quantita,scorta_minima,scadenza,ubicazione,note,uid)"
-            " VALUES(?,?,?,?,?,?,?,?,?)", vals + (new_uid(),))
+            "INSERT INTO items(nome,categoria,lotto,quantita,scorta_minima,scadenza,ubicazione,note,barcode,uid)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?)", vals + (new_uid(),))
         item_id = cur.lastrowid
         if vals[3] > 0:
             _log_move(c, item_id, vals[3], "Carico iniziale", operatore)
@@ -192,14 +234,14 @@ def add_item(nome, categoria="Farmaco", lotto="", quantita=0, scorta_minima=5,
 
 
 def update_item(item_id, nome, categoria, lotto, quantita, scorta_minima,
-                scadenza, ubicazione, note, operatore="") -> None:
-    vals = _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note)
+                scadenza, ubicazione, note, operatore="", barcode="") -> None:
+    vals = _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note, barcode)
     with connect() as c:
         old = c.execute("SELECT quantita FROM items WHERE id=?", (item_id,)).fetchone()
         if not old:
             raise ValueError("Articolo non trovato")
         c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,quantita=?,scorta_minima=?,"
-                  "scadenza=?,ubicazione=?,note=?,synced=0 WHERE id=?", vals + (item_id,))
+                  "scadenza=?,ubicazione=?,note=?,barcode=?,synced=0 WHERE id=?", vals + (item_id,))
         if vals[3] != old["quantita"]:
             _log_move(c, item_id, vals[3] - old["quantita"], "Rettifica manuale", operatore)
 
@@ -218,8 +260,8 @@ def get_item(item_id) -> Optional[dict]:
 def get_items(search: str = "", categoria: str = "") -> list:
     q, p = "SELECT * FROM items WHERE 1=1", []
     if search:
-        q += " AND (nome LIKE ? OR lotto LIKE ? OR ubicazione LIKE ?)"
-        p += [f"%{search}%"] * 3
+        q += " AND (nome LIKE ? OR lotto LIKE ? OR ubicazione LIKE ? OR barcode LIKE ?)"
+        p += [f"%{search}%"] * 4
     if categoria and categoria != "Tutti":
         q += " AND categoria=?"
         p.append(categoria)
@@ -264,7 +306,7 @@ def get_movements(item_id=None, limit=200) -> list:
 
 
 # ---------- sincronizzazione (telefono -> PC) ----------
-ITEM_FIELDS = ("nome", "categoria", "lotto", "scorta_minima", "scadenza", "ubicazione", "note")
+ITEM_FIELDS = ("nome", "categoria", "lotto", "scorta_minima", "scadenza", "ubicazione", "note", "barcode")
 
 
 def pending_count() -> int:
@@ -303,11 +345,12 @@ def apply_push(payload: dict) -> dict:
                 continue
             if row:
                 c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,scorta_minima=?,scadenza=?,"
-                          "ubicazione=?,note=?,synced=1 WHERE uid=?", vals + [it["uid"]])
+                          "ubicazione=?,note=?,barcode=COALESCE(?,barcode),synced=1 WHERE uid=?", vals + [it["uid"]])
                 updated += 1
             else:  # la quantità arriva dai movimenti
-                c.execute("INSERT INTO items(nome,categoria,lotto,scorta_minima,scadenza,ubicazione,note,"
-                          "quantita,uid,synced) VALUES(?,?,?,?,?,?,?,0,?,1)", vals + [it["uid"]])
+                vals[-1] = vals[-1] or ""
+                c.execute("INSERT INTO items(nome,categoria,lotto,scorta_minima,scadenza,ubicazione,note,barcode,"
+                          "quantita,uid,synced) VALUES(?,?,?,?,?,?,?,?,0,?,1)", vals + [it["uid"]])
                 added += 1
         for m in payload.get("movimenti", []):
             if c.execute("SELECT 1 FROM movimenti WHERE uid=?", (m["uid"],)).fetchone():
@@ -345,12 +388,13 @@ def apply_snapshot(items: list) -> None:
                 qty = max(0, it["quantita"] + pend)
                 if row["synced"]:
                     c.execute("UPDATE items SET nome=?,categoria=?,lotto=?,scorta_minima=?,scadenza=?,ubicazione=?,"
-                              "note=?,quantita=? WHERE uid=?", vals + [qty, it["uid"]])
+                              "note=?,barcode=COALESCE(?,barcode),quantita=? WHERE uid=?", vals + [qty, it["uid"]])
                 else:
                     c.execute("UPDATE items SET quantita=? WHERE uid=?", (qty, it["uid"]))
             else:
-                c.execute("INSERT INTO items(nome,categoria,lotto,scorta_minima,scadenza,ubicazione,note,"
-                          "quantita,uid,synced) VALUES(?,?,?,?,?,?,?,?,?,1)", vals + [it["quantita"], it["uid"]])
+                vals[-1] = vals[-1] or ""
+                c.execute("INSERT INTO items(nome,categoria,lotto,scorta_minima,scadenza,ubicazione,note,barcode,"
+                          "quantita,uid,synced) VALUES(?,?,?,?,?,?,?,?,?,?,1)", vals + [it["quantita"], it["uid"]])
         for r in c.execute("SELECT id,uid FROM items WHERE synced=1").fetchall():
             if r["uid"] not in uids:  # eliminato sul PC
                 c.execute("DELETE FROM items WHERE id=?", (r["id"],))

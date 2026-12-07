@@ -471,10 +471,11 @@ class ItemDialog(_Dialog):
 
     FIELDS = [("Nome *", "nome"), ("Categoria", "categoria"), ("Lotto", "lotto"), ("Quantità", "quantita"),
               ("Scorta minima", "scorta_minima"), ("Scadenza (gg/mm/aaaa)", "scadenza"),
-              ("Ubicazione (es. Armadio A, ripiano 2)", "ubicazione"), ("Note", "note")]
+              ("Ubicazione (es. Armadio A, ripiano 2)", "ubicazione"),
+              ("Codice a barre (anche più codici separati da |)", "barcode"), ("Note", "note")]
 
     def __init__(self, parent, item_id, on_save):
-        super().__init__(parent, "Modifica articolo" if item_id else "Nuovo articolo", "420x700")
+        super().__init__(parent, "Modifica articolo" if item_id else "Nuovo articolo", "420x780")
         self.item_id, self.on_save = item_id, on_save
         it = db.get_item(item_id) if item_id else {"categoria": "Farmaco", "quantita": 0, "scorta_minima": 5}
         self.vars = {}
