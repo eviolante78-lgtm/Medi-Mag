@@ -20,6 +20,7 @@ from kivy.utils import get_color_from_hex as hexc
 from datetime import date
 
 from medistock import __version__, cal, db, sync
+from medistock.alerts import days_to_expiry
 from ui_android import scanner
 from medistock.alerts import get_alerts, item_status
 
@@ -236,7 +237,11 @@ class MediStockApp(App):
         available = [i for i in found if i["quantita"] > 0]
         if not available:
             return info("Esaurito", f"{found[0]['nome']}: giacenza 0, nulla da scaricare.")
-        self.confirm_in_uso(available[0])
+        # se il codice contiene scadenza/lotto (DataMatrix) si individua la confezione che hai in mano
+        gs1 = db.parse_gs1(raw)
+        held = next((i for i in available if gs1.get("scadenza") and i["scadenza"] == gs1["scadenza"]
+                     and (not gs1.get("lotto") or not i["lotto"] or i["lotto"] == gs1["lotto"])), None)
+        self.confirm_in_uso(held or available[0], available, gs1 if held else None)
 
     def unknown_code(self, raw):
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
@@ -282,14 +287,57 @@ class MediStockApp(App):
         box.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
         p.open()
 
-    def confirm_in_uso(self, it):
+    @staticmethod
+    def _when(iso):
+        d = days_to_expiry(iso)
+        if d is None:
+            return "senza scadenza"
+        return f"{db.fmt_date(iso)}  ({'scaduta da ' + str(-d) + ' giorni' if d < 0 else 'scade oggi' if d == 0 else 'tra ' + str(d) + ' giorni'})"
+
+    def confirm_in_uso(self, it, lots=None, scanned=None):
+        """Conferma di uso. Mostra la scadenza più prossima del prodotto per verificare di aver preso
+        la confezione giusta; con un DataMatrix confronta anche quella scansionata."""
         it = db.get_item(it["id"])
         if it["quantita"] <= 0:
             return info("Esaurito", f"{it['nome']}: giacenza 0, nulla da scaricare.")
+        lots = [db.get_item(x["id"]) for x in (lots or db.lots_for(it))]
+        lots = [x for x in lots if x and x["quantita"] > 0]
+        dated = [x for x in lots if x["scadenza"]]
+        nearest = dated[0] if dated else None
+        expired = bool(nearest and days_to_expiry(nearest["scadenza"]) < 0)
+        later = bool(scanned and nearest and it["scadenza"] and it["scadenza"] > nearest["scadenza"])
+
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
-        box.add_widget(label(f"{it['nome']}\nLotto {it['lotto'] or '-'}  |  Scad. {db.fmt_date(it['scadenza']) or '-'}\n\n"
-                             f"Giacenza: {it['quantita']}  >  {it['quantita'] - 1}", 16, True))
-        p = mk_popup("Segna come IN USO", box, size_hint=(0.92, 0.5))
+        box.add_widget(label(it["nome"], 17, True, h=30))
+        if nearest:
+            warn = expired or later
+            c = Card(color="#fecaca" if warn else "#bbf7d0", orientation="vertical", size_hint_y=None,
+                     height=dp(118 if warn else 96), padding=dp(10), spacing=dp(2))
+            if later:
+                c.add_widget(label("ATTENZIONE: questa confezione scade dopo un'altra", 14, True, "#991b1b", h=22))
+            elif expired:
+                c.add_widget(label("ATTENZIONE: scadenza superata, non usare", 14, True, "#991b1b", h=22))
+            c.add_widget(label("Scadenza più prossima in magazzino", 13, h=20))
+            c.add_widget(label(self._when(nearest["scadenza"]), 17, True, h=26))
+            c.add_widget(label(f"Lotto {nearest['lotto'] or '-'}  |  Qtà {nearest['quantita']}"
+                               + (f"  |  {nearest['ubicazione']}" if nearest["ubicazione"] else ""), 13, h=20))
+            box.add_widget(c)
+            if later:
+                box.add_widget(label(f"Confezione scansionata: scade il {db.fmt_date(it['scadenza'])}. "
+                                     "Prendi prima quella con la scadenza più vicina.", 13, h=48))
+            elif scanned or len(lots) > 1:
+                box.add_widget(label("Verifica che la confezione abbia questa scadenza." if not scanned
+                                     else "La confezione scansionata è quella che scade per prima.", 13, h=24))
+            else:
+                box.add_widget(label("Verifica che la confezione abbia questa scadenza.", 13, h=24))
+            others = [x for x in dated if x["id"] != nearest["id"]][:3]
+            if others:
+                box.add_widget(label("Altri lotti:  " + "   ".join(f"{db.fmt_date(x['scadenza'])} (qtà {x['quantita']})" for x in others),
+                                     12, color="#475569", h=36))
+        else:
+            box.add_widget(label("Nessuna scadenza registrata per questo prodotto.", 14, h=30))
+        box.add_widget(label(f"Giacenza di questo lotto: {it['quantita']}  >  {it['quantita'] - 1}", 14, True, h=28))
+        p = mk_popup("Segna come IN USO", box, size_hint=(0.94, 0.78))
 
         def ok():
             try:
@@ -300,6 +348,7 @@ class MediStockApp(App):
             p.dismiss()
             self._after_in_uso(db.get_item(it["id"]))
 
+        box.add_widget(Label())
         box.add_widget(btn("Conferma: in uso", ok, "#ea580c"))
         box.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
         p.open()

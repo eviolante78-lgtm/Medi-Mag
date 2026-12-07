@@ -179,6 +179,47 @@ def norm_code(raw: str) -> str:
     return raw.upper()
 
 
+def parse_gs1(raw: str) -> dict:
+    """Legge un DataMatrix/GS1-128: GTIN (01), scadenza (17, gg=00 = fine mese), lotto (10).
+    Restituisce solo i campi trovati; per un codice a barre semplice il dizionario è vuoto."""
+    raw = (raw or "").strip()
+    for prefix in ("]d2", "]C1"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+    out, i = {}, 0
+    fixed = {"01": 14, "02": 14, "11": 6, "13": 6, "15": 6, "17": 6}
+    while i + 2 <= len(raw):
+        if raw[i] == "\x1d":  # separatore di gruppo tra i campi
+            i += 1
+            continue
+        ai = raw[i:i + 2]
+        i += 2
+        if ai in fixed:
+            val, i = raw[i:i + fixed[ai]], i + fixed[ai]
+            if len(val) != fixed[ai] or not val.isdigit():
+                return {}
+        elif ai in ("10", "21", "30"):
+            end = raw.find("\x1d", i)
+            end = len(raw) if end < 0 else end
+            val, i = raw[i:end], end + 1
+        else:
+            break
+        if ai == "01":
+            out["gtin"] = val
+        elif ai == "17":
+            yy, mm, dd = int(val[:2]), int(val[2:4]), int(val[4:])
+            try:
+                if dd == 0:
+                    import calendar
+                    dd = calendar.monthrange(2000 + yy, mm)[1]
+                out["scadenza"] = date(2000 + yy, mm, dd).isoformat()
+            except ValueError:
+                pass
+        elif ai == "10":
+            out["lotto"] = val
+    return out
+
+
 def _codes(item: dict) -> set:
     return {c for c in (item.get("barcode") or "").split("|") if c}
 
@@ -191,6 +232,14 @@ def find_by_barcode(raw: str) -> list:
     found = [it for it in get_items() if code in _codes(it)]
     found.sort(key=lambda i: i["quantita"] <= 0)  # ordinamento stabile: la scadenza resta quella di get_items
     return found
+
+
+def lots_for(item: dict) -> list:
+    """Tutte le schede disponibili dello stesso prodotto (stesso codice a barre), la scadenza più vicina per prima.
+    Senza codici, solo l'articolo stesso."""
+    codes = _codes(item)
+    lots = [it for it in get_items() if it["quantita"] > 0 and (it["id"] == item["id"] or (codes & _codes(it)))]
+    return lots or [item]
 
 
 def add_barcode(item_id: int, raw: str) -> None:

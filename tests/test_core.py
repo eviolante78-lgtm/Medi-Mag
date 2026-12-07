@@ -204,3 +204,14 @@ def test_sync_carries_barcode_and_old_payload_keeps_it():
     db.apply_push(pay)
     it = db.get_items()[0]
     assert it["nome"] == "X2" and it["barcode"] == "12345"
+
+
+def test_parse_gs1_and_lots():
+    g = db.parse_gs1("]d2010803321847200517261231\x1d10AB123")
+    assert g == {"gtin": "08033218472005", "scadenza": "2026-12-31", "lotto": "AB123"}
+    assert db.parse_gs1("0108033218472005172612001021XYZ")["scadenza"] == "2026-12-31"    # gg=00: fine mese
+    assert db.parse_gs1("8033218472005") == {} and db.parse_gs1("") == {}                 # EAN semplice
+    a = db.add_item("T", quantita=2, scadenza="01/05/2027", barcode="777")
+    b = db.add_item("T", quantita=4, scadenza="01/02/2027", barcode="777")
+    db.add_item("T", quantita=0, scadenza="01/01/2027", barcode="777")                 # esaurito: ignorato
+    assert [i["id"] for i in db.lots_for(db.get_item(a))] == [b, a]
