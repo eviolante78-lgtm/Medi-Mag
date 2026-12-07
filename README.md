@@ -27,6 +27,9 @@ Il telefono serve per inserire materiale e scadenze; il PC è il "centro" (stori
 
 L'invio è sicuro da ripetere (nessun doppio conteggio). Le email di alert partono solo dal PC. Se elimini un articolo sul PC sparisce dal telefono al prossimo invio; l'eliminazione fatta sul telefono non viene propagata al PC.
 
+## Icona
+`assets/icon.svg` è il sorgente (scatola con croce, sfondo verde acqua chiaro); da lì sono generati `icon.png` (Android) e `icon.ico` (Windows: EXE, finestra, barra delle applicazioni).
+
 ## Struttura
 ```
 medistock/     core condiviso (db, alert, email, export)

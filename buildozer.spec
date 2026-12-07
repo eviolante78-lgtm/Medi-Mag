@@ -7,6 +7,7 @@ source.include_exts = py
 source.exclude_dirs = tests, ui_windows, windows_tools, .github, .git, bin, build, dist, .buildozer
 source.exclude_patterns = requirements*.txt, README.md
 version = 1.1.0
+icon.filename = %(source.dir)s/assets/icon.png
 requirements = python3,kivy==2.3.0,sqlite3,openssl,android,pyjnius
 orientation = portrait,landscape
 fullscreen = 0

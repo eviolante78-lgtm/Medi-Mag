@@ -16,7 +16,7 @@ jobs:
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q tests
       - name: PyInstaller
-        run: pyinstaller --onefile --windowed --name MediStock --collect-all customtkinter main.py
+        run: pyinstaller --onefile --windowed --name MediStock --icon assets/icon.ico --add-data "assets/icon.ico;assets" --collect-all customtkinter main.py
       - name: Copia script alert giornaliero
         run: copy windows_tools\installa_alert_giornaliero.bat dist\
       - uses: actions/upload-artifact@v4
