@@ -2,7 +2,10 @@
 import customtkinter as ctk
 from tkinter import ttk, messagebox, filedialog
 
+import os
+import sys
 from datetime import date
+from pathlib import Path
 
 from medistock import __version__, cal, db, sync
 from medistock.alerts import get_alerts, item_status
@@ -16,9 +19,22 @@ ST_COLOR = {"scaduto": "#fecaca", "30gg": "#fed7aa", "oltre": "#bfdbfe"}
 COLORS = {"SCADUTO": "#fecaca", "<30gg": "#fed7aa", "<60gg": "#fef08a", "SOTTO SCORTA": "#bfdbfe"}
 
 
+def resource_path(rel: str) -> str:
+    """Percorso di un file incluso nell'app (anche dentro l'EXE creato da PyInstaller)."""
+    base = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent.parent))
+    return str(base / rel)
+
+
 class App(ctk.CTk):
     def __init__(self):
+        if os.name == "nt":  # raggruppa la finestra sotto l'icona di MediStock nella barra delle applicazioni
+            try:
+                import ctypes
+                ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("it.ambulatorio.medistock")
+            except Exception:
+                pass
         super().__init__()
+        self.after(250, self._set_icon)  # CustomTkinter reimposta la sua icona all'avvio: la si cambia dopo
         self.title(f"MediStock - Magazzino Ambulatorio v{__version__}")
         self.geometry("1280x760")
         self.minsize(1000, 600)
@@ -60,6 +76,12 @@ class App(ctk.CTk):
         self.lbl_amb.configure(text=name_ or "Ambulatorio")
         {"dash": self.refresh_dash, "mag": self.refresh_table, "cal": self.refresh_cal,
          "mov": self.refresh_mov}.get(name, lambda: None)()
+
+    def _set_icon(self):
+        try:
+            self.iconbitmap(resource_path("assets/icon.ico"))
+        except Exception:
+            pass
 
     def _poll_sync(self):
         """Il server gira in un altro thread: la UI controlla ogni 2 s se è arrivato qualcosa dal telefono."""
