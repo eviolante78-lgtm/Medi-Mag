@@ -33,6 +33,11 @@ def scan(on_code, on_error):
             def onSuccess(self, barcode):
                 try:
                     value = barcode.getRawValue() or barcode.getDisplayValue() or ""
+                    if barcode.getFormat() == 2:   # Code 39: sui bollini italiani è il Code 32 dell'AIC (6 caratteri)
+                        from medistock import db
+                        aic = db.code32_to_aic(value)
+                        if aic:
+                            value = "A" + aic
                 except Exception as e:  # noqa: BLE001
                     err = f"Lettura non riuscita: {e}"
                     Clock.schedule_once(lambda dt: on_error(err))
@@ -61,7 +66,13 @@ def scan(on_code, on_error):
                 pass  # chiuso dall'utente
 
         activity = autoclass("org.kivy.android.PythonActivity").mActivity
-        options = autoclass("com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions$Builder")().build()
+        builder = autoclass("com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions$Builder")()
+        try:   # niente ITF: sul bollino è solo il numero progressivo della confezione e farebbe sbagliare il prodotto
+            #        EAN-13, EAN-8, UPC-A/E, Code 128, Code 39 (AIC), DataMatrix, QR
+            builder.setBarcodeFormats(32, [64, 512, 1024, 1, 2, 16, 256])
+        except Exception:  # noqa: BLE001
+            pass   # in caso di problemi si usano tutti i formati
+        options = builder.build()
         client = autoclass("com.google.mlkit.vision.codescanner.GmsBarcodeScanning").getClient(activity, options)
         ok, fail, cancel = _Ok(), _Fail(), _Cancel()
         _keep[:] = [ok, fail, cancel]

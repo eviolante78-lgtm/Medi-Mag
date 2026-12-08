@@ -278,6 +278,9 @@ class MediStockApp(App):
         Clock.schedule_once(lambda dt: self.pick_item("Quale prodotto è in uso?", self.confirm_in_uso), 0.3)
 
     def _on_scanned(self, raw):
+        self._uso_serial = db.parse_bollino(raw).get("seriale", "")
+        if db.serial_used(self._uso_serial):
+            return info("Già registrata", f"Questa confezione (bollino {self._uso_serial}) è già stata segnata come IN USO.")
         found = db.find_by_barcode(raw)
         if not found:
             return self.unknown_code(raw)
@@ -388,7 +391,9 @@ class MediStockApp(App):
 
         def ok():
             try:
-                db.move_stock(it["id"], -1, "In uso", db.get_setting("responsabile"))
+                serial = getattr(self, "_uso_serial", "")
+                db.move_stock(it["id"], -1, "In uso" + (f" (conf. {serial})" if serial else ""),
+                              db.get_setting("responsabile"))
             except ValueError as e:
                 p.dismiss()
                 return info("Errore", str(e))
@@ -576,6 +581,7 @@ class MediStockApp(App):
         def on_form_scan(raw):
             code = db.norm_code(raw)
             gs1 = db.parse_gs1(raw)
+            bol = db.parse_bollino(raw)
             bc["v"] = "|".join(dict.fromkeys([c for c in bc["v"].split("|") if c] + [code]))
             show_bc()
             known = [i for i in db.find_by_barcode(raw) if i["id"] != item_id]
@@ -585,6 +591,9 @@ class MediStockApp(App):
                     ins["nome"].text = known[0]["nome"]
                     cat.text = known[0]["categoria"]
                 notes.append(f"Codice già presente: {known[0]['nome']}.")
+            if bol:
+                notes.append(f"Bollino farmaco: codice AIC {bol['aic']}. Nome, lotto e scadenza non sono nel bollino: "
+                             "scrivili dalla confezione.")
             if gs1.get("scadenza"):
                 ins["scadenza"].text = db.fmt_date(gs1["scadenza"])
                 notes.append("Scadenza letta dal codice.")

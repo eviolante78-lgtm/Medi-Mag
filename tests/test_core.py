@@ -324,3 +324,16 @@ def test_scadenza_mese_anno_e_maiuscolo():
     i = db.add_item("garze sterili", lotto="ab12", ubicazione="armadio a", scadenza="06/2030")
     it = db.get_item(i)
     assert (it["nome"], it["lotto"], it["ubicazione"], it["scadenza"]) == ("GARZE STERILI", "AB12", "ARMADIO A", "2030-06-30")
+
+
+def test_bollino_italiano():
+    dm = "00496748350ZV877"          # DataMatrix: progressivo (10 cifre) + AIC in Code 32
+    b = db.parse_bollino(dm)
+    assert b == {"aic": "033399015", "code": "A033399015", "seriale": "0049674835"}
+    assert db.code32_to_aic("0ZV877") == "033399015"
+    assert db.norm_code(dm) == db.norm_code("A033399015") == "A033399015"
+    i = db.add_item("Lattulosio EG", barcode="A033399015")
+    assert db.find_by_barcode(dm)[0]["id"] == i          # DataMatrix e Code 32 trovano lo stesso prodotto
+    assert not db.serial_used("0049674835")
+    db.move_stock(i, 1, "carico"); db.move_stock(i, -1, "In uso (conf. 0049674835)")
+    assert db.serial_used("0049674835")
