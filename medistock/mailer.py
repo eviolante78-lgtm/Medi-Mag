@@ -43,9 +43,11 @@ def send_alerts(test: bool = False):
     """Invia il report. Restituisce (ok, messaggio). Con test=True invia anche se non ci sono alert."""
     s = get_all_settings()
     emails = get_alert_emails()
-    if not emails:
-        return False, "Nessun destinatario impostato nelle Impostazioni"
     host, user = s.get("smtp_host"), s.get("smtp_user")
+    if not emails and test and user and "@" in user:
+        emails = [user]   # prova: senza destinatari la mail arriva all'indirizzo dell'account
+    if not emails:
+        return False, "Nessun destinatario: scrivi un indirizzo in «Alert email» e premi «Aggiungi»"
     if not host or not user:
         return False, "Configura il server SMTP nelle Impostazioni"
     alerts = get_alerts()

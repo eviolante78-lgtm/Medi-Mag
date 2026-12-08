@@ -38,10 +38,9 @@ class App(ctk.CTk):
         self.title(f"MediStock - Magazzino Ambulatorio v{__version__}")
         self.geometry("1280x760")
         self.minsize(1000, 600)
-        try:  # all'avvio la finestra occupa tutto lo schermo; F11 = schermo intero vero, Esc per uscirne
-            self.state("zoomed")
-        except Exception:
-            pass
+        # CustomTkinter e l'icona ripristinano la dimensione dopo l'avvio: si massimizza dopo, più volte
+        for ms in (300, 700, 1200):
+            self.after(ms, self._maximize)
         self._full = False
         self.bind("<F11>", lambda e: self._toggle_full())
         self.bind("<Escape>", lambda e: self._toggle_full(False) if self._full else None)
@@ -51,6 +50,13 @@ class App(ctk.CTk):
         self.server = sync.start_server()
         self._seen_sync = 0
         self.after(2000, self._poll_sync)
+
+    def _maximize(self):
+        if not getattr(self, "_full", False) and not getattr(self, "_user_resized", False):
+            try:
+                self.state("zoomed")
+            except Exception:
+                pass
 
     def _toggle_full(self, on=None):
         self._full = (not self._full) if on is None else on
@@ -345,8 +351,11 @@ class App(ctk.CTk):
         row = ctk.CTkFrame(c, fg_color="transparent")
         row.pack(fill="x", pady=(0, GAP_ITEM))
         ctk.CTkLabel(row, text="Aggiungi indirizzo (scrivi e premi Invio)", font=("Segoe UI", 12)).pack(anchor="w", pady=(0, GAP_LABEL))
-        self.email_entry = ctk.CTkEntry(row, placeholder_text="es. responsabile@ambulatorio.it", width=420)
-        self.email_entry.pack(anchor="w")
+        er = ctk.CTkFrame(row, fg_color="transparent", height=1)
+        er.pack(anchor="w")
+        self.email_entry = ctk.CTkEntry(er, placeholder_text="es. responsabile@ambulatorio.it", width=420)
+        self.email_entry.pack(side="left")
+        ctk.CTkButton(er, text="Aggiungi", width=90, command=self._add_email).pack(side="left", padx=(8, 0))
         self.email_entry.bind("<Return>", lambda e: self._add_email())
         self.emails = db.get_alert_emails()
         self._render_chips()
@@ -410,7 +419,7 @@ class App(ctk.CTk):
             self._qr_img = ctk.CTkImage(light_image=img, size=(220, 220))
             self.lbl_qr.configure(image=self._qr_img, text="")
         except Exception as ex:  # pacchetto qrcode assente: resta il codice scritto
-            self.lbl_qr.configure(image=None, text=f"(QR non disponibile: {ex})")
+            self.lbl_qr.configure(image="", text=f"QR non disponibile ({type(ex).__name__}: {ex})")
         err = sync.state["error"]
         self.lbl_addr.configure(text=(f"Indirizzo: {sync.pc_address()}\nCodice:    {db.get_setting('sync_token')}"
                                       + (f"\n⚠ {err}" if err else "")))
@@ -420,10 +429,13 @@ class App(ctk.CTk):
         self._show_pairing()
         messagebox.showinfo("Sincronizzazione", "Nuovo codice generato: il telefono dovrà inserire quello nuovo.")
 
-    def _add_email(self):
+    def _add_email(self, quiet=False):
         m = self.email_entry.get().strip()
+        if not m:
+            return
         if "@" not in m or "." not in m.split("@")[-1]:
-            messagebox.showwarning("Email", "Indirizzo email non valido")
+            if not quiet:
+                messagebox.showwarning("Email", "Indirizzo email non valido")
             return
         if m not in self.emails:
             self.emails.append(m)
@@ -441,6 +453,7 @@ class App(ctk.CTk):
                           command=lambda x=m: (self.emails.remove(x), self._render_chips())).pack(side="right", padx=4, pady=2)
 
     def _save_settings(self, quiet=False):
+        self._add_email(quiet=True)   # un indirizzo scritto ma non confermato non va perso
         for k, v in self.set_vars.items():
             db.set_setting(k, v.get().strip())
         db.set_alert_emails(self.emails)
