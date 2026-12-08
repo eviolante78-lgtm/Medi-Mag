@@ -19,7 +19,7 @@ from kivy.utils import get_color_from_hex as hexc
 
 from datetime import date
 
-from medistock import __version__, cal, db, sync
+from medistock import aifa, __version__, cal, db, sync
 from medistock.alerts import days_to_expiry
 from ui_android import scanner
 from medistock.alerts import get_alerts, item_status
@@ -297,12 +297,21 @@ class MediStockApp(App):
         box = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
         box.add_widget(label(f"Codice non in archivio:\n{db.norm_code(raw)}\n\nAssocialo a un articolo già presente: "
                              "le prossime volte verrà riconosciuto da solo.", 15))
-        p = mk_popup("Prodotto sconosciuto", box, size_hint=(0.92, 0.55))
+        p = mk_popup("Prodotto sconosciuto", box, size_hint=(0.92, 0.7))
 
         def associate():
             p.dismiss()
             self.pick_item("A quale articolo appartiene?", lambda it: (db.add_barcode(it["id"], raw), self.confirm_in_uso(it)))
 
+        med = aifa.lookup(raw)
+        if med:
+            box.add_widget(label(f"Riconosciuto da AIFA:\n{med['titolo']}", 14, True, h=60))
+
+            def create():
+                p.dismiss()
+                self.item_form(None, prefill={"nome": med["titolo"], "barcode": db.norm_code(raw)})
+
+            box.add_widget(btn("Crea nuovo articolo con questo nome", create, "#16a34a"))
         box.add_widget(btn("Associa a un articolo", associate, "#2563eb"))
         box.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
         p.open()
@@ -565,8 +574,8 @@ class MediStockApp(App):
             self.show_dash()
         self.auto_sync()   # ogni modifica locale parte subito verso il PC, se raggiungibile
 
-    def item_form(self, item_id):
-        it = db.get_item(item_id) if item_id else {}
+    def item_form(self, item_id, prefill=None):
+        it = db.get_item(item_id) if item_id else dict(prefill or {})
         sv = ScrollView()
         g = GridLayout(cols=1, size_hint_y=None, spacing=dp(6), padding=dp(10))
         g.bind(minimum_height=g.setter("height"))
@@ -586,14 +595,18 @@ class MediStockApp(App):
             show_bc()
             known = [i for i in db.find_by_barcode(raw) if i["id"] != item_id]
             notes = []
+            med = aifa.lookup(raw)
+            if med and not known and not ins["nome"].text.strip():
+                ins["nome"].text = med["titolo"]   # nome dall'elenco ufficiale AIFA
+                notes.append(f"Farmaco riconosciuto (AIFA): {med['titolo']}  -  {med['ditta']}.")
             if known:   # prodotto già noto: si precompila e si compila solo il nuovo lotto/scadenza
                 if not ins["nome"].text.strip():
                     ins["nome"].text = known[0]["nome"]
                     cat.text = known[0]["categoria"]
                 notes.append(f"Codice già presente: {known[0]['nome']}.")
             if bol:
-                notes.append(f"Bollino farmaco: codice AIC {bol['aic']}. Nome, lotto e scadenza non sono nel bollino: "
-                             "scrivili dalla confezione.")
+                notes.append(f"Codice AIC {bol['aic']}." + ("" if med or known else " Non trovato nell'elenco AIFA: scrivi il nome.")
+                             + " Lotto e scadenza non sono nel bollino: scrivili dalla confezione.")
             if gs1.get("scadenza"):
                 ins["scadenza"].text = db.fmt_date(gs1["scadenza"])
                 notes.append("Scadenza letta dal codice.")
