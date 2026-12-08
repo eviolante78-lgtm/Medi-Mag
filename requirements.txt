@@ -1,3 +1,4 @@
 # Dipendenze per l'app Windows / sviluppo desktop
 customtkinter>=5.2
-qrcode>=7.4
+qrcode[pil]>=7.4
+pillow>=10
