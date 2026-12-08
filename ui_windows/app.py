@@ -42,6 +42,7 @@ class App(ctk.CTk):
         for ms in (300, 700, 1200):
             self.after(ms, self._maximize)
         self._full = False
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
         self.bind("<F11>", lambda e: self._toggle_full())
         self.bind("<Escape>", lambda e: self._toggle_full(False) if self._full else None)
         db.init_db()
@@ -57,6 +58,19 @@ class App(ctk.CTk):
                 self.state("zoomed")
             except Exception:
                 pass
+
+    def _save_cols(self):
+        """Ricorda la larghezza delle colonne scelta dall'utente."""
+        try:
+            for name, tree in (("magazzino", getattr(self, "tree", None)), ("movimenti", getattr(self, "mov_tree", None))):
+                if tree is not None:
+                    db.set_col_widths(name, {c: tree.column(c, "width") for c in tree["columns"]})
+        except Exception:
+            pass
+
+    def _on_close(self):
+        self._save_cols()
+        self.destroy()
 
     def _toggle_full(self, on=None):
         self._full = (not self._full) if on is None else on
@@ -178,15 +192,17 @@ class App(ctk.CTk):
         wrap = ctk.CTkFrame(f)
         wrap.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(wrap, columns=[c[0] for c in cols], show="headings")
+        saved = db.get_col_widths("magazzino")
         for key, title, w in cols:
             self.tree.heading(key, text=title)
-            self.tree.column(key, width=w, anchor="center" if key in ("qta", "min", "scad") else "w")
+            self.tree.column(key, width=saved.get(key, w), anchor="center" if key in ("qta", "min", "scad") else "w")
         for flag, color in COLORS.items():
             self.tree.tag_configure(flag, background=color)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.tree.pack(fill="both", expand=True)
+        self.tree.bind("<ButtonRelease-1>", lambda e: self._save_cols(), add="+")   # dopo il trascinamento di una colonna
         self.tree.bind("<Double-1>", self._on_row_click)   # doppio clic sul prodotto = modifica
         ttk.Style().configure("Treeview", rowheight=28, font=("Segoe UI", 11))
 
@@ -295,9 +311,11 @@ class App(ctk.CTk):
         cols = [("data", "Data", 150), ("nome", "Articolo", 280), ("lotto", "Lotto", 100),
                 ("delta", "Movimento", 90), ("motivo", "Motivo", 260), ("op", "Operatore", 140)]
         self.mov_tree = ttk.Treeview(f, columns=[c[0] for c in cols], show="headings")
+        saved = db.get_col_widths("movimenti")
         for key, title, w in cols:
             self.mov_tree.heading(key, text=title)
-            self.mov_tree.column(key, width=w, anchor="center" if key == "delta" else "w")
+            self.mov_tree.column(key, width=saved.get(key, w), anchor="center" if key == "delta" else "w")
+        self.mov_tree.bind("<ButtonRelease-1>", lambda e: self._save_cols(), add="+")
         self.mov_tree.pack(fill="both", expand=True)
 
     def refresh_mov(self):
@@ -406,6 +424,19 @@ class App(ctk.CTk):
         note(e, "Alla prima apertura Windows può chiedere di consentire MediStock sulle reti private: "
                 "scegli \"Consenti\".")
 
+        u = section("Ubicazioni")
+        note(u, "Elenco dei posti dove tieni i prodotti (es. ARMADIO A, FRIGORIFERO). Nella scheda di un articolo "
+                "l'ubicazione si sceglie da un menu a tendina con queste voci.")
+        ur = ctk.CTkFrame(u, fg_color="transparent", height=1)
+        ur.pack(anchor="w", pady=(0, GAP_ITEM))
+        self.ubic_entry = ctk.CTkEntry(ur, placeholder_text="es. ARMADIO A - RIPIANO 2", width=420)
+        self.ubic_entry.pack(side="left")
+        ctk.CTkButton(ur, text="Aggiungi", width=90, command=self._add_ubic).pack(side="left", padx=(8, 0))
+        self.ubic_entry.bind("<Return>", lambda e: self._add_ubic())
+        self.ubic_chips = ctk.CTkFrame(u, fg_color="transparent", height=1)
+        self.ubic_chips.pack(fill="x")
+        self._render_ubic()
+
         g_ = section("Archivio farmaci AIFA")
         self.lbl_aifa = ctk.CTkLabel(g_, text="", font=("Segoe UI", 12), justify="left", wraplength=520)
         self.lbl_aifa.pack(anchor="w", pady=(0, GAP_ITEM))
@@ -482,6 +513,24 @@ class App(ctk.CTk):
             self.emails.append(m)
         self.email_entry.delete(0, "end")
         self._render_chips()
+
+    def _add_ubic(self):
+        v = self.ubic_entry.get().strip().upper()
+        if v:
+            db.set_ubicazioni(db.get_ubicazioni() + [v])   # si salva subito
+        self.ubic_entry.delete(0, "end")
+        self._render_ubic()
+
+    def _render_ubic(self):
+        for w in self.ubic_chips.winfo_children():
+            w.destroy()
+        for m in db.get_ubicazioni():
+            r = ctk.CTkFrame(self.ubic_chips)
+            r.pack(fill="x", pady=(0, 4))
+            ctk.CTkLabel(r, text=m).pack(side="left", padx=8)
+            ctk.CTkButton(r, text="✕", width=30, fg_color="#ef4444", hover_color="#dc2626",
+                          command=lambda x=m: (db.set_ubicazioni([u for u in db.get_ubicazioni() if u != x]),
+                                               self._render_ubic())).pack(side="right", padx=4, pady=2)
 
     def _render_chips(self):
         for w in self.chips.winfo_children():
@@ -602,7 +651,7 @@ class ItemDialog(_Dialog):
 
     FIELDS = [("Nome *", "nome"), ("Categoria", "categoria"), ("Lotto", "lotto"), ("Quantità", "quantita"),
               ("Scorta minima", "scorta_minima"), ("Scadenza (mm/aaaa)", "scadenza"),
-              ("Ubicazione (es. Armadio A, ripiano 2)", "ubicazione"),
+              ("Ubicazione", "ubicazione"),
               ("Codice a barre (anche più codici separati da |)", "barcode"), ("Note", "note")]
 
     def __init__(self, parent, item_id, on_save):
@@ -614,14 +663,15 @@ class ItemDialog(_Dialog):
             val = it.get(key) or ""
             if key == "scadenza":
                 val = db.fmt_date(val)
-            v = ctk.StringVar(value=str(val))
+            v = ctk.StringVar(value=str(val) if (val or key != "ubicazione") else "(nessuna)")
             self.vars[key] = v
-            if key in ("nome", "lotto", "ubicazione"):   # sempre in maiuscolo
+            if key in ("nome", "lotto"):   # sempre in maiuscolo
                 v.trace_add("write", lambda *_, v=v: v.get() == v.get().upper() or v.set(v.get().upper()))
             if key == "scadenza":
                 self.row_date(label, v)
             else:
-                self.row(label, v, db.CATEGORIE if key == "categoria" else None)
+                self.row(label, v, db.CATEGORIE if key == "categoria" else
+                         (self._ubic_values(v.get()) if key == "ubicazione" else None))
             if key == "barcode":   # lettore USB / digitazione: al termine si cerca il farmaco nell'elenco AIFA
                 self.bc_entry = self.winfo_children()[-1]
                 self.bc_entry.bind("<Return>", lambda e: self._lookup_barcode())
@@ -635,6 +685,14 @@ class ItemDialog(_Dialog):
                           command=lambda: MoveDialog(parent, item_id, self._after_move)).pack(side="left", padx=4)
             ctk.CTkButton(bt, text="Elimina", width=90, fg_color="#ef4444", hover_color="#dc2626",
                           command=self.delete).pack(side="left", padx=4)
+
+    @staticmethod
+    def _ubic_values(current):
+        """Voci del menu a tendina: «nessuna», quelle impostate e, se diversa, quella già salvata sull'articolo."""
+        voci = db.get_ubicazioni()
+        if current and current != "(nessuna)" and current not in voci:
+            voci = [current] + voci
+        return ["(nessuna)"] + voci
 
     def _lookup_barcode(self):
         if self.vars["nome"].get().strip():
@@ -651,6 +709,8 @@ class ItemDialog(_Dialog):
 
     def save(self):
         v = {k: x.get() for k, x in self.vars.items()}
+        if v.get("ubicazione") == "(nessuna)":
+            v["ubicazione"] = ""
         try:
             if self.item_id:
                 db.update_item(self.item_id, **v)

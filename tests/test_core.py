@@ -347,3 +347,12 @@ def test_aifa_lookup_dal_bollino():
     assert aifa.lookup("A033399015")["titolo"].startswith("LATTULOSIO EG 66,7")
     assert aifa.lookup("033399015")["aic"] == "033399015"
     assert aifa.lookup("8033218472005") is None     # EAN di un prodotto non farmaceutico
+
+
+def test_ubicazioni_e_larghezze_colonne():
+    db.set_ubicazioni(["armadio a", "Frigo", "ARMADIO A", " "])
+    assert db.get_ubicazioni() == ["ARMADIO A", "FRIGO"]
+    db.set_col_widths("magazzino", {"nome": 321, "lotto": 88})
+    db.set_col_widths("movimenti", {"data": 99})
+    assert db.get_col_widths("magazzino") == {"nome": 321, "lotto": 88}
+    assert db.get_col_widths("movimenti") == {"data": 99} and db.get_col_widths("altra") == {}

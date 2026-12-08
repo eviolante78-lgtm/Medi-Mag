@@ -20,6 +20,8 @@ DEFAULT_SETTINGS = {
     "email_ambulatorio": "",
     "responsabile": "",
     "alert_emails": "[]",
+    "ubicazioni": "[]",
+    "col_widths": "{}",
     "smtp_host": "",
     "smtp_port": "587",
     "smtp_user": "",
@@ -181,6 +183,37 @@ def get_alert_emails() -> list:
 
 def set_alert_emails(emails: list) -> None:
     set_setting("alert_emails", json.dumps(list(dict.fromkeys(emails))))
+
+
+def get_ubicazioni() -> list:
+    """Elenco delle ubicazioni scelte nelle Impostazioni (per il menu a tendina)."""
+    try:
+        v = json.loads(get_setting("ubicazioni") or "[]")
+        return [str(x) for x in v] if isinstance(v, list) else []
+    except json.JSONDecodeError:
+        return []
+
+
+def set_ubicazioni(voci: list) -> None:
+    pulite = [str(x).strip().upper() for x in voci if str(x).strip()]
+    set_setting("ubicazioni", json.dumps(list(dict.fromkeys(pulite)), ensure_ascii=False))
+
+
+def get_col_widths(tabella: str) -> dict:
+    try:
+        v = json.loads(get_setting("col_widths") or "{}").get(tabella, {})
+        return {k: int(w) for k, w in v.items()}
+    except (json.JSONDecodeError, ValueError, AttributeError):
+        return {}
+
+
+def set_col_widths(tabella: str, larghezze: dict) -> None:
+    try:
+        tutte = json.loads(get_setting("col_widths") or "{}")
+    except json.JSONDecodeError:
+        tutte = {}
+    tutte[tabella] = {k: int(w) for k, w in larghezze.items()}
+    set_setting("col_widths", json.dumps(tutte))
 
 
 # ---------- codici a barre ----------
