@@ -1,5 +1,7 @@
 """Database SQLite: articoli, movimenti di magazzino, impostazioni."""
+import calendar
 import json
+import re
 import secrets
 import sqlite3
 import uuid
@@ -115,16 +117,23 @@ def new_token() -> str:
 
 # ---------- date ----------
 def parse_date(text: Optional[str]) -> Optional[str]:
-    """Accetta gg/mm/aaaa, gg-mm-aaaa o aaaa-mm-gg; restituisce ISO o None se vuoto."""
+    """Accetta mm/aaaa (scade a fine mese), mm/aa, gg/mm/aaaa o aaaa-mm-gg; restituisce ISO o None se vuoto."""
     text = (text or "").strip()
     if not text:
         return None
+    m = re.fullmatch(r"(\d{1,2})\s*[/.-]\s*(\d{4}|\d{2})", text)
+    if m:
+        mese, anno = int(m.group(1)), int(m.group(2))
+        if anno < 100:
+            anno += 2000
+        if 1 <= mese <= 12:
+            return date(anno, mese, calendar.monthrange(anno, mese)[1]).isoformat()
     for fmt in ("%d/%m/%Y", "%d-%m-%Y", "%Y-%m-%d"):
         try:
             return datetime.strptime(text, fmt).date().isoformat()
         except ValueError:
             pass
-    raise ValueError(f"Data non valida: '{text}' (usa gg/mm/aaaa)")
+    raise ValueError(f"Data non valida: '{text}' (scrivi mm/aaaa, es. 03/2027)")
 
 
 def parse_date_safe(text: Optional[str]) -> Optional[str]:
@@ -139,7 +148,7 @@ def fmt_date(iso: Optional[str]) -> str:
     if not iso:
         return ""
     try:
-        return date.fromisoformat(iso).strftime("%d/%m/%Y")
+        return date.fromisoformat(iso).strftime("%m/%Y")  # le scadenze si mostrano come mm/aaaa
     except ValueError:
         return iso
 
@@ -263,7 +272,7 @@ def add_barcode(item_id: int, raw: str) -> None:
 
 # ---------- articoli ----------
 def _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubicazione, note, barcode=""):
-    nome = (nome or "").strip()
+    nome = (nome or "").strip().upper()   # i prodotti si scrivono sempre in maiuscolo
     if not nome:
         raise ValueError("Il nome è obbligatorio")
     try:
@@ -273,8 +282,8 @@ def _clean_item(nome, categoria, lotto, quantita, scorta_minima, scadenza, ubica
         raise ValueError("Quantità e scorta minima devono essere numeri interi")
     if quantita < 0 or scorta_minima < 0:
         raise ValueError("Quantità e scorta minima non possono essere negative")
-    return (nome, categoria or "Farmaco", (lotto or "").strip(), quantita, scorta_minima,
-            parse_date(scadenza), (ubicazione or "").strip(), (note or "").strip(),
+    return (nome, categoria or "Farmaco", (lotto or "").strip().upper(), quantita, scorta_minima,
+            parse_date(scadenza), (ubicazione or "").strip().upper(), (note or "").strip(),
             "|".join(dict.fromkeys(norm_code(c) for c in (barcode or "").replace(";", "|").split("|") if c.strip())))
 
 

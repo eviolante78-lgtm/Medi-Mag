@@ -136,7 +136,7 @@ def nav_header(year, month, on_shift, color=DARK):
 
 
 def pick_date(initial_iso, on_pick):
-    """Popup con calendario e scorciatoie (+6 mesi, +1 anno...). on_pick riceve la data in gg/mm/aaaa."""
+    """Popup con calendario e scorciatoie (+6 mesi, +1 anno...). on_pick riceve mese e anno (mm/aaaa)."""
     try:
         start = date.fromisoformat(initial_iso) if initial_iso else date.today()
     except ValueError:
@@ -147,7 +147,7 @@ def pick_date(initial_iso, on_pick):
     p = mk_popup("Scegli la scadenza", box, size_hint=(0.96, 0.9))
 
     def choose(d):
-        on_pick(date(d.year, d.month, d.day).strftime("%d/%m/%Y"))
+        on_pick(date(d.year, d.month, d.day).strftime("%m/%Y"))
         p.dismiss()
 
     def shift(n):
@@ -598,13 +598,16 @@ class MediStockApp(App):
                          "#ea580c", 52))
         g.add_widget(bc_lbl)
         show_bc()
-        for lbl, key, default in [("Nome materiale *", "nome", ""), ("Scadenza (gg/mm/aaaa)", "scadenza", ""),
+        for lbl, key, default in [("Nome materiale *", "nome", ""), ("Scadenza (mm/aaaa)", "scadenza", ""),
                                   ("Quantità", "quantita", "1"), ("Lotto (facoltativo)", "lotto", "")]:
             g.add_widget(label(lbl, 13, h=22))
             val = it.get(key, default)
             if key == "scadenza":
                 val = db.fmt_date(val)
-            ins[key] = field(val if val is not None else "", input_filter="int" if key == "quantita" else None)
+            ins[key] = field(val if val is not None else "", "es. 03/2027" if key == "scadenza" else "",
+                             input_filter="int" if key == "quantita" else None)
+            if key == "nome":   # i prodotti si scrivono sempre in maiuscolo
+                ins[key].bind(text=lambda w, t: setattr(w, "text", t.upper()) if t != t.upper() else None)
             if key == "scadenza":
                 row = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(6))
                 row.add_widget(ins[key])
