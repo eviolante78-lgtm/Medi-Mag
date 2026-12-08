@@ -184,10 +184,41 @@ def set_alert_emails(emails: list) -> None:
 
 
 # ---------- codici a barre ----------
+_C32 = "0123456789BCDFGHJKLMNPQRSTUVWXYZ"   # alfabeto del Code 32 (codice farmaceutico italiano)
+
+
+def code32_to_aic(chars: str) -> Optional[str]:
+    """Code 32 (6 caratteri) -> codice AIC di 9 cifre; None se non è un Code 32 valido."""
+    chars = (chars or "").strip().upper()
+    if len(chars) != 6 or any(c not in _C32 for c in chars):
+        return None
+    n = 0
+    for c in chars:
+        n = n * 32 + _C32.index(c)
+    return str(n).zfill(9) if n < 10 ** 9 else None
+
+
+def parse_bollino(raw: str) -> dict:
+    """Bollino farmaceutico italiano: il DataMatrix è 10 cifre di numero progressivo (seriale della confezione)
+    + 6 caratteri Code 32 del codice AIC. Restituisce {'aic','code','seriale'} oppure {}.
+    Riconosce anche il Code 32 stampato in chiaro (A + 9 cifre)."""
+    raw = (raw or "").strip().upper()
+    if len(raw) == 16 and raw[:10].isdigit():
+        aic = code32_to_aic(raw[10:])
+        if aic:
+            return {"aic": aic, "code": "A" + aic, "seriale": raw[:10]}
+    if len(raw) == 10 and raw[0] == "A" and raw[1:].isdigit():
+        return {"aic": raw[1:], "code": raw, "seriale": ""}
+    return {}
+
+
 def norm_code(raw: str) -> str:
     """Normalizza un codice letto: EAN/UPC/GTIN -> solo cifre senza zeri iniziali (così EAN-13 e GTIN-14
     coincidono); DataMatrix GS1 -> si estrae il GTIN (AI 01); altro (es. Code 39 AIC) -> maiuscolo."""
     raw = (raw or "").strip()
+    bol = parse_bollino(raw)
+    if bol:   # bollino: DataMatrix e Code 32 danno lo stesso codice prodotto (A + AIC)
+        return bol["code"]
     if raw.startswith("]d2") or raw.startswith("]C1"):
         raw = raw[3:]
     if len(raw) >= 16 and raw.startswith("01") and raw[2:16].isdigit():
@@ -195,6 +226,14 @@ def norm_code(raw: str) -> str:
     if raw.isdigit():
         return raw.lstrip("0") or "0"
     return raw.upper()
+
+
+def serial_used(seriale: str) -> bool:
+    """True se la confezione con questo numero progressivo di bollino è già stata segnata «in uso»."""
+    if not seriale:
+        return False
+    with connect() as c:
+        return c.execute("SELECT 1 FROM movimenti WHERE motivo LIKE ?", (f"%conf. {seriale}%",)).fetchone() is not None
 
 
 def parse_gs1(raw: str) -> dict:
