@@ -577,12 +577,15 @@ class _Dialog(ctk.CTkToplevel):
     def __init__(self, parent, title, size):
         super().__init__(parent)
         self.title(title)
-        self.geometry(size)
+        w, h = (int(x) for x in size.split("x"))
+        h = min(h, self.winfo_screenheight() - 120)   # mai più alta dello schermo
+        x = max(0, (self.winfo_screenwidth() - w) // 2)
+        self.geometry(f"{w}x{h}+{x}+20")
         self.transient(parent)
         self.after(150, self.grab_set)
 
     def row(self, label, var, values=None):
-        ctk.CTkLabel(self, text=label).pack(anchor="w", padx=30, pady=(8, 0))
+        ctk.CTkLabel(self, text=label).pack(anchor="w", padx=30, pady=(4, 0))
         w = (ctk.CTkOptionMenu(self, values=values, variable=var, width=340) if values
              else ctk.CTkEntry(self, textvariable=var, width=340))
         w.pack(padx=30)
@@ -590,7 +593,7 @@ class _Dialog(ctk.CTkToplevel):
 
 class ItemDialog(_Dialog):
     def row_date(self, label, var):
-        ctk.CTkLabel(self, text=label).pack(anchor="w", padx=30, pady=(8, 0))
+        ctk.CTkLabel(self, text=label).pack(anchor="w", padx=30, pady=(4, 0))
         r = ctk.CTkFrame(self, fg_color="transparent")
         r.pack(padx=30, anchor="w")
         ctk.CTkEntry(r, textvariable=var, width=250, placeholder_text="es. 03/2027").pack(side="left")
@@ -603,7 +606,7 @@ class ItemDialog(_Dialog):
               ("Codice a barre (anche più codici separati da |)", "barcode"), ("Note", "note")]
 
     def __init__(self, parent, item_id, on_save):
-        super().__init__(parent, "Modifica articolo" if item_id else "Nuovo articolo", "420x780")
+        super().__init__(parent, "Modifica articolo" if item_id else "Nuovo articolo", "440x640")
         self.item_id, self.on_save = item_id, on_save
         it = db.get_item(item_id) if item_id else {"categoria": "Farmaco", "quantita": 0, "scorta_minima": 5}
         self.vars = {}
@@ -623,12 +626,15 @@ class ItemDialog(_Dialog):
                 self.bc_entry = self.winfo_children()[-1]
                 self.bc_entry.bind("<Return>", lambda e: self._lookup_barcode())
                 self.bc_entry.bind("<FocusOut>", lambda e: self._lookup_barcode())
-        ctk.CTkButton(self, text="Salva", command=self.save).pack(pady=(20, 6))
+        # tutti i pulsanti sulla stessa riga, così la finestra resta interamente visibile
+        bt = ctk.CTkFrame(self, fg_color="transparent", height=1)
+        bt.pack(pady=(14, 10))
+        ctk.CTkButton(bt, text="Salva", width=100, command=self.save).pack(side="left", padx=4)
         if item_id:
-            ctk.CTkButton(self, text="Carico / Scarico", fg_color="#475569",
-                          command=lambda: MoveDialog(parent, item_id, self._after_move)).pack(pady=(0, 6))
-            ctk.CTkButton(self, text="Elimina articolo", fg_color="#ef4444", hover_color="#dc2626",
-                          command=self.delete).pack()
+            ctk.CTkButton(bt, text="Carico / Scarico", width=120, fg_color="#475569",
+                          command=lambda: MoveDialog(parent, item_id, self._after_move)).pack(side="left", padx=4)
+            ctk.CTkButton(bt, text="Elimina", width=90, fg_color="#ef4444", hover_color="#dc2626",
+                          command=self.delete).pack(side="left", padx=4)
 
     def _lookup_barcode(self):
         if self.vars["nome"].get().strip():
