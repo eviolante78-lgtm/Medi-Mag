@@ -337,3 +337,13 @@ def test_bollino_italiano():
     assert not db.serial_used("0049674835")
     db.move_stock(i, 1, "carico"); db.move_stock(i, -1, "In uso (conf. 0049674835)")
     assert db.serial_used("0049674835")
+
+
+def test_aifa_lookup_dal_bollino():
+    from medistock import aifa
+    assert aifa.count() > 100000
+    m = aifa.lookup("00496748350ZV877")            # DataMatrix del bollino
+    assert m["aic"] == "033399015" and m["nome"] == "LATTULOSIO EG" and m["ditta"] == "EG S.P.A."
+    assert aifa.lookup("A033399015")["titolo"].startswith("LATTULOSIO EG 66,7")
+    assert aifa.lookup("033399015")["aic"] == "033399015"
+    assert aifa.lookup("8033218472005") is None     # EAN di un prodotto non farmaceutico

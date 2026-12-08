@@ -7,7 +7,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from medistock import __version__, cal, db, pairing, providers, sync
+from medistock import __version__, aifa, cal, db, pairing, providers, sync
 from medistock.alerts import get_alerts, item_status
 from medistock.export import export_items_csv
 from medistock.mailer import send_alerts
@@ -406,9 +406,42 @@ class App(ctk.CTk):
         note(e, "Alla prima apertura Windows può chiedere di consentire MediStock sulle reti private: "
                 "scegli \"Consenti\".")
 
+        g_ = section("Archivio farmaci AIFA")
+        self.lbl_aifa = ctk.CTkLabel(g_, text="", font=("Segoe UI", 12), justify="left", wraplength=520)
+        self.lbl_aifa.pack(anchor="w", pady=(0, GAP_ITEM))
+        self._show_aifa()
+        note(g_, "Dal codice del bollino il nome del farmaco si compila da solo. Per aggiornare l'elenco scarica "
+                 "«Confezioni» da aifa.gov.it > Open data (file CSV, anche compresso in .zip) e importalo qui.")
+        ctk.CTkButton(g_, text="Importa file AIFA...", fg_color="#475569", command=self._import_aifa).pack(anchor="w", pady=(0, GAP_ITEM))
+
         d = section("Sistema")
         note(d, f"Versione {__version__}\nDati salvati in: {db.db_path()}")
         ctk.CTkButton(f, text="💾 Salva impostazioni", fg_color="#2563eb", command=self._save_settings).pack(anchor="e")
+
+    def _show_aifa(self):
+        n = aifa.count()
+        self.lbl_aifa.configure(text=f"{n:,} confezioni in archivio".replace(",", ".") +
+                                " (fonte: AIFA, open data CC-BY 4.0)" if n else "Archivio non disponibile")
+
+    def _import_aifa(self):
+        path = filedialog.askopenfilename(title="File AIFA «Confezioni»",
+                                          filetypes=[("CSV o ZIP", "*.csv *.zip *.gz"), ("Tutti i file", "*.*")])
+        if not path:
+            return
+        try:
+            if path.lower().endswith(".zip"):
+                import tempfile
+                import zipfile
+                with zipfile.ZipFile(path) as z, tempfile.TemporaryDirectory() as tmp:
+                    name = next(n for n in z.namelist() if n.lower().endswith(".csv"))
+                    n = aifa.import_csv(z.extract(name, tmp))
+            else:
+                n = aifa.import_csv(path)
+        except Exception as e:
+            messagebox.showerror("AIFA", f"Importazione non riuscita: {e}")
+            return
+        self._show_aifa()
+        messagebox.showinfo("AIFA", f"Importate {n} confezioni.")
 
     def _on_provider(self, name, keep=False):
         host, port, hint = providers.get(name)
@@ -586,12 +619,25 @@ class ItemDialog(_Dialog):
                 self.row_date(label, v)
             else:
                 self.row(label, v, db.CATEGORIE if key == "categoria" else None)
+            if key == "barcode":   # lettore USB / digitazione: al termine si cerca il farmaco nell'elenco AIFA
+                self.bc_entry = self.winfo_children()[-1]
+                self.bc_entry.bind("<Return>", lambda e: self._lookup_barcode())
+                self.bc_entry.bind("<FocusOut>", lambda e: self._lookup_barcode())
         ctk.CTkButton(self, text="Salva", command=self.save).pack(pady=(20, 6))
         if item_id:
             ctk.CTkButton(self, text="Carico / Scarico", fg_color="#475569",
                           command=lambda: MoveDialog(parent, item_id, self._after_move)).pack(pady=(0, 6))
             ctk.CTkButton(self, text="Elimina articolo", fg_color="#ef4444", hover_color="#dc2626",
                           command=self.delete).pack()
+
+    def _lookup_barcode(self):
+        if self.vars["nome"].get().strip():
+            return
+        for code in self.vars["barcode"].get().replace(";", "|").split("|"):
+            med = aifa.lookup(code)
+            if med:
+                self.vars["nome"].set(med["titolo"])
+                return
 
     def _after_move(self):
         self.on_save()
