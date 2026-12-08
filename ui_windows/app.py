@@ -157,10 +157,6 @@ class App(ctk.CTk):
         top = ctk.CTkFrame(f, fg_color="transparent")
         top.pack(fill="x")
         ctk.CTkLabel(top, text="Magazzino", font=("Segoe UI", 26, "bold")).pack(side="left")
-        ctk.CTkButton(top, text="Esporta CSV", fg_color="#475569", width=110, command=self.export_csv).pack(side="right")
-        ctk.CTkButton(top, text="Carico / Scarico", width=130, command=self.move_selected).pack(side="right", padx=8)
-        ctk.CTkButton(top, text="+ Nuovo articolo", fg_color="#16a34a", hover_color="#15803d",
-                      command=lambda: ItemDialog(self, None, self.refresh_table)).pack(side="right")
 
         bar = ctk.CTkFrame(f, fg_color="transparent")
         bar.pack(fill="x", pady=10)
@@ -171,6 +167,11 @@ class App(ctk.CTk):
         self.cat_var = ctk.StringVar(value="Tutti")
         ctk.CTkOptionMenu(bar, values=["Tutti"] + db.CATEGORIE, variable=self.cat_var,
                           command=lambda _: self.refresh_table()).pack(side="left", padx=10)
+        # i tre pulsanti stanno sulla stessa riga di ricerca e filtro «Tutti»
+        ctk.CTkButton(bar, text="Esporta CSV", fg_color="#475569", width=110, command=self.export_csv).pack(side="right")
+        ctk.CTkButton(bar, text="Carico / Scarico", width=130, command=self.move_selected).pack(side="right", padx=8)
+        ctk.CTkButton(bar, text="+ Nuovo articolo", fg_color="#16a34a", hover_color="#15803d",
+                      command=lambda: ItemDialog(self, None, self.refresh_table)).pack(side="right")
 
         cols = [("nome", "Nome", 260), ("categoria", "Categoria", 140), ("lotto", "Lotto", 100), ("qta", "Qtà", 60),
                 ("min", "Min", 60), ("scad", "Scadenza", 100), ("ubic", "Ubicazione", 140), ("stato", "Stato", 160)]
@@ -186,7 +187,7 @@ class App(ctk.CTk):
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.tree.pack(fill="both", expand=True)
-        self.tree.bind("<ButtonRelease-1>", self._on_row_click)   # un clic sul prodotto apre la modifica
+        self.tree.bind("<Double-1>", self._on_row_click)   # doppio clic sul prodotto = modifica
         ttk.Style().configure("Treeview", rowheight=28, font=("Segoe UI", 11))
 
     def refresh_table(self):
