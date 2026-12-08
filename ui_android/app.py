@@ -744,7 +744,7 @@ class MediStockApp(App):
             val = it.get(key, default)
             if key == "scadenza":
                 val = db.fmt_date(val)
-            ins[key] = field(val if val is not None else "", "es. 03/2027" if key == "scadenza" else "",
+            ins[key] = field(val if val is not None else "", "",
                              input_filter="int" if key == "quantita" else None)
             if key == "nome":   # i prodotti si scrivono sempre in maiuscolo
                 ins[key].bind(text=lambda w, t: setattr(w, "text", t.upper()) if t != t.upper() else None)
@@ -760,7 +760,9 @@ class MediStockApp(App):
         g.add_widget(label("Categoria", 13, h=22))
         cat = RSpinner(text=it.get("categoria", "Farmaco"), values=db.CATEGORIE, size_hint_y=None, height=dp(44))
         g.add_widget(cat)
-        p = mk_popup("Modifica articolo" if item_id else "Nuovo articolo", sv, size_hint=(0.95, 0.92))
+        outer = BoxLayout(orientation="vertical", spacing=dp(6))
+        outer.add_widget(sv)
+        p = mk_popup("Modifica articolo" if item_id else "Nuovo articolo", outer, size_hint=(0.96, 0.99))
 
         def save():
             v = {k: w.text for k, w in ins.items()}
@@ -783,10 +785,13 @@ class MediStockApp(App):
             p.dismiss()
             self._refresh_current()
 
-        g.add_widget(btn("Salva", save, "#16a34a"))
+        # pulsanti sempre visibili in fondo, fuori dall'area che scorre
         if item_id:
-            g.add_widget(self._hold_delete(delete))
-        g.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
+            outer.add_widget(self._hold_delete(delete))
+        foot = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(8))
+        foot.add_widget(btn("Salva", save, "#16a34a"))
+        foot.add_widget(btn("Annulla", p.dismiss, "#94a3b8"))
+        outer.add_widget(foot)
         p.open()
 
     def _hold_delete(self, cb):
