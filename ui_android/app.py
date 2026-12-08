@@ -5,7 +5,7 @@ import threading
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, Line, RoundedRectangle
+from kivy.graphics import Color, Line, Rectangle, RoundedRectangle
 from kivy.properties import ListProperty
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
@@ -114,6 +114,31 @@ class RPopup(Popup):
             card.add_widget(content)
         kw.setdefault("background", "")
         super().__init__(title="", content=card, separator_height=0, background_color=(0, 0, 0, 0), **kw)
+
+
+class Bar(BoxLayout):
+    """Fascia a spigoli vivi (intestazione e barra di navigazione): occupa tutto lo spazio."""
+    def __init__(self, color, **kw):
+        super().__init__(**kw)
+        with self.canvas.before:
+            self._c = Color(*hexc(color))
+            self._r = Rectangle(pos=self.pos, size=self.size)
+        self.bind(pos=self._upd, size=self._upd)
+
+    def _upd(self, *_):
+        self._r.pos, self._r.size = self.pos, self.size
+
+
+class NavButton(Button):
+    """Voce della barra in basso: quadrata, con colore pieno; quella attiva è evidenziata."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.background_normal = self.background_down = ""
+        self.set_active(False)
+
+    def set_active(self, on):
+        self.background_color = hexc(PRIMARY if on else DARK)
+        self.bold = on
 
 
 def btn(text, cb, color=PRIMARY, h=48, **kw):
@@ -267,15 +292,20 @@ class MediStockApp(App):
         Window.clearcolor = hexc(BG)
         root = BoxLayout(orientation="vertical")
         self.header = label("", 18, True, "#ffffff", h=52, padding=(dp(14), 0))
-        hb = Card(color=PRIMARY, size_hint_y=None, height=dp(52))
+        hb = Bar(PRIMARY, size_hint_y=None, height=dp(52))
         hb.add_widget(self.header)
         root.add_widget(hb)
         self.body = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(8))
         root.add_widget(self.body)
-        nav = BoxLayout(size_hint_y=None, height=dp(54), spacing=dp(2))
+        # barra in basso: pulsanti quadrati separati da linee chiare ben visibili
+        nav = Bar("#ffffff", size_hint_y=None, height=dp(56), spacing=dp(3), padding=(0, dp(3), 0, 0))
+        self.nav_btns = {}
         for name, fn in [("Dashboard", self.show_dash), ("Magazzino", self.show_mag),
                          ("Calendario", self.show_cal), ("Impostazioni", self.show_settings)]:
-            nav.add_widget(btn(name, fn, DARK, 54))
+            b = NavButton(text=name, font_size=sp(14), color=(1, 1, 1, 1))
+            b.bind(on_release=lambda _b, fn=fn: fn())
+            self.nav_btns[name] = b
+            nav.add_widget(b)
         root.add_widget(nav)
         self.search_text, self.cat = "", "Tutti"
         self._syncing = False
@@ -317,6 +347,8 @@ class MediStockApp(App):
 
     def _set(self, title, *widgets):
         self.header.text = title
+        for name, b in getattr(self, "nav_btns", {}).items():
+            b.set_active(name == title)
         self.body.clear_widgets()
         for w in widgets:
             self.body.add_widget(w)

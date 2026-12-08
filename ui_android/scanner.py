@@ -101,9 +101,13 @@ def scan(on_code, on_error):
         builder = autoclass("com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions$Builder")()
         # Formati letti: DataMatrix (bollino: contiene tutta l'etichetta), QR, EAN/UPC, Code 128.
         # Esclusi ITF e Code 39: sul bollino sono i codici lineari sopra/sotto, che portano solo un pezzo di dato.
-        formats = [16, 256, 32, 64, 512, 1024, 1]
+        formats = [16, 256, 32, 64]   # meno formati = riconoscimento più rapido
         if not _set_formats(builder, formats):
             Logger.warning("MediStock: filtro formati scanner non applicato")
+        try:   # zoom automatico: i DataMatrix piccoli dei bollini si riconoscono molto più in fretta
+            builder.enableAutoZoom()
+        except Exception as e:  # noqa: BLE001
+            Logger.warning(f"MediStock: enableAutoZoom: {e}")
         options = builder.build()
         client = autoclass("com.google.mlkit.vision.codescanner.GmsBarcodeScanning").getClient(activity, options)
         ok, fail, cancel = _Ok(), _Fail(), _Cancel()
