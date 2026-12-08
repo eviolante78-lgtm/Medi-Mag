@@ -5,7 +5,8 @@ import threading
 from kivy.app import App
 from kivy.clock import Clock
 from kivy.core.window import Window
-from kivy.graphics import Color, RoundedRectangle
+from kivy.graphics import Color, Line, RoundedRectangle
+from kivy.properties import ListProperty
 from kivy.metrics import dp, sp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -13,7 +14,7 @@ from kivy.uix.gridlayout import GridLayout
 from kivy.uix.label import Label
 from kivy.uix.popup import Popup
 from kivy.uix.scrollview import ScrollView
-from kivy.uix.spinner import Spinner
+from kivy.uix.spinner import Spinner, SpinnerOption
 from kivy.uix.textinput import TextInput
 from kivy.utils import get_color_from_hex as hexc
 
@@ -30,9 +31,93 @@ ST_COLOR = {"scaduto": "#fecaca", "30gg": "#fed7aa", "oltre": "#bfdbfe"}
 FLAG_COLOR = {"SCADUTO": "#fecaca", "<30gg": "#fed7aa", "<60gg": "#fef08a", "SOTTO SCORTA": "#bfdbfe"}
 
 
+RADIUS = dp(10)   # angoli arrotondati uguali per pulsanti, caselle, schede
+
+
+class _Rounded:
+    """Mixin: disegna lo sfondo con angoli arrotondati al posto dell'immagine quadrata di Kivy."""
+    fill = ListProperty([0.15, 0.39, 0.92, 1])
+
+    def _init_round(self, color):
+        self.background_normal = self.background_down = self.background_disabled_normal = ""
+        self.background_color = (0, 0, 0, 0)
+        self.fill = list(color)
+        with self.canvas.before:
+            self._fc = Color(*self.fill)
+            self._fr = RoundedRectangle(pos=self.pos, size=self.size, radius=[RADIUS])
+        self.bind(pos=self._upd_round, size=self._upd_round, fill=self._upd_round, state=self._upd_round)
+
+    def _upd_round(self, *_):
+        f = self.fill
+        shade = 0.82 if getattr(self, "state", "normal") == "down" else 1
+        self._fc.rgba = (f[0] * shade, f[1] * shade, f[2] * shade, f[3])
+        self._fr.pos, self._fr.size = self.pos, self.size
+
+
+class RButton(_Rounded, Button):
+    def __init__(self, bg=PRIMARY, **kw):
+        super().__init__(**kw)
+        self._init_round(hexc(bg) if isinstance(bg, str) else bg)
+
+
+class ROption(_Rounded, SpinnerOption):
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self._init_round(hexc("#e2e8f0"))
+        self.color = hexc(DARK)
+
+
+class RSpinner(_Rounded, Spinner):
+    def __init__(self, **kw):
+        kw.setdefault("option_cls", ROption)
+        super().__init__(**kw)
+        self._init_round(hexc("#e2e8f0"))
+        self.color = hexc(DARK)
+
+
+class RInput(TextInput):
+    """Casella di testo bianca con bordo sottile e angoli arrotondati."""
+    def __init__(self, **kw):
+        super().__init__(**kw)
+        self.background_normal = self.background_active = self.background_disabled_normal = ""
+        self.background_color = (0, 0, 0, 0)
+        self.foreground_color = hexc(DARK)
+        with self.canvas.before:
+            Color(1, 1, 1, 1)
+            self._bg = RoundedRectangle(pos=self.pos, size=self.size, radius=[RADIUS])
+            self._bc = Color(*hexc("#cbd5e1"))
+            self._bl = Line(rounded_rectangle=(self.x, self.y, self.width, self.height, RADIUS), width=1)
+            Color(*hexc(DARK))   # il testo della casella usa l'ultimo colore impostato
+        self.bind(pos=self._upd, size=self._upd, focus=self._upd)
+
+    def _upd(self, *_):
+        self._bg.pos, self._bg.size = self.pos, self.size
+        self._bc.rgba = hexc(PRIMARY) if self.focus else hexc("#cbd5e1")
+        self._bl.rounded_rectangle = (self.x, self.y, self.width, self.height, RADIUS)
+
+
+class RPopup(Popup):
+    """Finestra con angoli arrotondati: sfondo trasparente e scheda bianca che contiene titolo e contenuto."""
+    def __init__(self, title="", content=None, **kw):
+        card = Card(color="#ffffff", orientation="vertical", padding=dp(10), spacing=dp(6), radius=dp(14))
+        head = Label(text=title, font_size=sp(17), color=hexc(DARK), halign="left", valign="middle",
+                     size_hint_y=None, height=dp(34))
+        head.bind(size=lambda w, v: setattr(w, "text_size", (v[0], v[1])))
+        card.add_widget(head)
+        line = BoxLayout(size_hint_y=None, height=dp(2))
+        with line.canvas:
+            Color(*hexc(PRIMARY))
+            self._ln = RoundedRectangle(pos=line.pos, size=line.size, radius=[dp(1)])
+        line.bind(pos=lambda w, v: setattr(self._ln, "pos", v), size=lambda w, v: setattr(self._ln, "size", v))
+        card.add_widget(line)
+        if content is not None:
+            card.add_widget(content)
+        kw.setdefault("background", "")
+        super().__init__(title="", content=card, separator_height=0, background_color=(0, 0, 0, 0), **kw)
+
+
 def btn(text, cb, color=PRIMARY, h=48, **kw):
-    b = Button(text=text, size_hint_y=None, height=dp(h), background_normal="", background_color=hexc(color),
-               color=(1, 1, 1, 1), font_size=sp(15), **kw)
+    b = RButton(bg=color, text=text, size_hint_y=None, height=dp(h), color=(1, 1, 1, 1), font_size=sp(15), **kw)
     b.bind(on_release=lambda *_: cb())
     return b
 
@@ -52,7 +137,7 @@ def field(text="", hint="", h=44, **kw):
     fs = sp(15)
     py = max(dp(6), (dp(h) - fs * 1.3) / 2)
     kw.setdefault("padding", [dp(10), py, dp(10), py])
-    return TextInput(text=str(text), hint_text=hint, multiline=False, size_hint_y=None, height=dp(h),
+    return RInput(text=str(text), hint_text=hint, multiline=False, size_hint_y=None, height=dp(h),
                      font_size=fs, write_tab=False, hint_text_color=(0.6, 0.65, 0.72, 1), **kw)
 
 
@@ -73,11 +158,11 @@ def labeled(g, title, hint=None):
 
 
 class Card(BoxLayout):
-    def __init__(self, color=CARD, **kw):
+    def __init__(self, color=CARD, radius=None, **kw):
         super().__init__(**kw)
         with self.canvas.before:
             self._c = Color(*hexc(color))
-            self._r = RoundedRectangle(pos=self.pos, size=self.size, radius=[dp(10)])
+            self._r = RoundedRectangle(pos=self.pos, size=self.size, radius=[radius or dp(10)])
         self.bind(pos=self._upd, size=self._upd)
 
     def _upd(self, *_):
@@ -86,8 +171,7 @@ class Card(BoxLayout):
 
 def mk_popup(title, content, **kw):
     """Popup chiaro: lo sfondo scuro predefinito di Kivy rendeva illeggibile il testo scuro."""
-    return Popup(title=title, content=content, background="", background_color=hexc("#ffffff"),
-                 title_color=hexc(DARK), separator_color=hexc(PRIMARY), title_size=sp(17), **kw)
+    return RPopup(title=title, content=content, **kw)
 
 
 def info(title, msg):
@@ -118,8 +202,9 @@ def month_grid(year, month, on_day, marks=None, selected=None, head_color="#6474
             is_today = (year, month, d) == (today.year, today.month, today.day)
             bg = "#0f172a" if d == selected else ST_COLOR.get(marks.get(d), "#ffffff")
             fg = "#ffffff" if d == selected else DARK
-            b = Button(text=f"[b]{d}[/b]" if (is_today or d in marks) else str(d), markup=True, font_size=sp(15),
-                       background_normal="", background_color=hexc(bg), color=hexc(fg))
+            b = RButton(bg=bg, text=f"[b]{d}[/b]" if (is_today or d in marks) else str(d), markup=True,
+                        font_size=sp(15))
+            b.color = hexc(fg)
             b.bind(on_release=lambda _w, d=d: on_day(d))
             row.add_widget(b)
         box.add_widget(row)
@@ -332,9 +417,10 @@ class MediStockApp(App):
         def fill(*_):
             g.clear_widgets()
             for it in db.get_items(search.text.strip())[:40]:
-                b = Button(text=f"{it['nome']}\nQtà {it['quantita']}  |  Lotto {it['lotto'] or '-'}  |  Scad. {db.fmt_date(it['scadenza']) or '-'}",
-                           size_hint_y=None, height=dp(64), halign="left", valign="middle", background_normal="",
-                           background_color=hexc("#e2e8f0"), color=hexc(DARK), font_size=sp(14))
+                b = RButton(bg="#e2e8f0",
+                            text=f"{it['nome']}\nQtà {it['quantita']}  |  Lotto {it['lotto'] or '-'}  |  Scad. {db.fmt_date(it['scadenza']) or '-'}",
+                            size_hint_y=None, height=dp(64), halign="left", valign="middle", font_size=sp(14))
+                b.color = hexc(DARK)
                 b.bind(size=lambda w, v: setattr(w, "text_size", (v[0] - dp(16), v[1])))
                 b.bind(on_release=lambda _w, it=it: choose(it))
                 g.add_widget(b)
@@ -459,7 +545,7 @@ class MediStockApp(App):
         self.search_in.bind(text=lambda w, v: self._on_search(v))
         top.add_widget(self.search_in)
         top.add_widget(btn("+", lambda: self.item_form(None), "#16a34a", 44, size_hint_x=None, width=dp(52)))
-        cats = Spinner(text=self.cat, values=["Tutti"] + db.CATEGORIE, size_hint_y=None, height=dp(44), font_size=sp(15))
+        cats = RSpinner(text=self.cat, values=["Tutti"] + db.CATEGORIE, size_hint_y=None, height=dp(44), font_size=sp(15))
         cats.bind(text=lambda w, v: self._on_cat(v))
         self.list_sv, self.list_g = self._scroll()
         self.sync_btn = btn("", self.do_sync, "#7c3aed", 46)
@@ -640,7 +726,7 @@ class MediStockApp(App):
             else:
                 g.add_widget(ins[key])
         g.add_widget(label("Categoria", 13, h=22))
-        cat = Spinner(text=it.get("categoria", "Farmaco"), values=db.CATEGORIE, size_hint_y=None, height=dp(44))
+        cat = RSpinner(text=it.get("categoria", "Farmaco"), values=db.CATEGORIE, size_hint_y=None, height=dp(44))
         g.add_widget(cat)
         p = mk_popup("Modifica articolo" if item_id else "Nuovo articolo", sv, size_hint=(0.95, 0.92))
 
@@ -672,8 +758,8 @@ class MediStockApp(App):
         p.open()
 
     def _hold_delete(self, cb):
-        b = Button(text="Elimina articolo (tieni premuto 1s)", size_hint_y=None, height=dp(48), background_normal="",
-                   background_color=hexc("#ef4444"), color=(1, 1, 1, 1), font_size=sp(15))
+        b = RButton(bg="#ef4444", text="Elimina articolo (tieni premuto 1s)", size_hint_y=None, height=dp(48),
+                    font_size=sp(15))
         from kivy.clock import Clock
         ev = {}
         b.bind(on_press=lambda *_: ev.update(e=Clock.schedule_once(lambda dt: cb(), 1.0)))
