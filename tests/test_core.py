@@ -24,7 +24,7 @@ def iso(days):
 def test_add_and_search():
     db.add_item("Tachipirina 500", "Farmaco", "L1", 10, 5, "31/12/2030", "Armadio A")
     assert db.get_items("tachi")[0]["scadenza"] == "2030-12-31"
-    assert db.get_items("armadio")[0]["nome"] == "Tachipirina 500"
+    assert db.get_items("armadio")[0]["nome"] == "TACHIPIRINA 500"
     assert db.get_items(categoria="Disinfettante") == []
 
 
@@ -56,11 +56,11 @@ def test_alert_classification():
     db.add_item("ok", quantita=10, scadenza=iso(200))
     db.add_item("senza_scadenza_scorta_bassa", quantita=1, scorta_minima=5)
     a = alerts.get_alerts()
-    assert [x["nome"] for x in a["scaduti"]] == ["scaduto"]
-    assert [x["nome"] for x in a["30gg"]] == ["tra10"]
-    assert [x["nome"] for x in a["60gg"]] == ["tra45"]
+    assert [x["nome"] for x in a["scaduti"]] == ["SCADUTO"]
+    assert [x["nome"] for x in a["30gg"]] == ["TRA10"]
+    assert [x["nome"] for x in a["60gg"]] == ["TRA45"]
     # regressione: articolo senza scadenza deve comparire comunque sotto scorta
-    assert [x["nome"] for x in a["sotto_scorta"]] == ["senza_scadenza_scorta_bassa"]
+    assert [x["nome"] for x in a["sotto_scorta"]] == ["SENZA_SCADENZA_SCORTA_BASSA"]
 
 
 def test_email_body_and_missing_config():
@@ -77,7 +77,7 @@ def test_update_logs_adjustment_and_csv(tmp_path):
     db.update_item(i, "Cerotti", "Materiale Sanitario", "", 8, 2, "", "", "")
     assert db.get_movements(i)[0]["delta"] == 3
     n = export.export_items_csv(str(tmp_path / "x.csv"))
-    assert n == 1 and "Cerotti" in (tmp_path / "x.csv").read_text(encoding="utf-8-sig")
+    assert n == 1 and "CEROTTI" in (tmp_path / "x.csv").read_text(encoding="utf-8-sig")
 
 
 def test_delete_cascades_movements():
@@ -135,7 +135,7 @@ def test_end_to_end_phone_to_pc(tmp_path):
         # il PC ora ha l'articolo con la giacenza giusta
         r = urllib.request.Request(f"http://127.0.0.1:{port}/sync", data=b'{}', headers={"X-Code": "TEST-CODE"})
         pc_items = json.loads(urllib.request.urlopen(r).read())["items"]
-        assert pc_items[0]["nome"] == "Garze" and pc_items[0]["quantita"] == 15
+        assert pc_items[0]["nome"] == "GARZE" and pc_items[0]["quantita"] == 15
         db.move_stock(i, 2, "reso")
         sync.push_to_pc()
         pc_items = json.loads(urllib.request.urlopen(r).read())["items"]
@@ -240,7 +240,7 @@ def test_two_way_sync_names_and_stock():
     try:
         ph.use(); i = db.add_item("Garze", quantita=10, scadenza="01/06/2030")
         _round(pc, ph)
-        pc.use(); assert db.get_items()[0]["nome"] == "Garze"
+        pc.use(); assert db.get_items()[0]["nome"] == "GARZE"
         # nome modificato sul PC -> arriva sul telefono
         time.sleep(0.01); it = db.get_items()[0]
         db.update_item(it["id"], "Garze sterili", it["categoria"], it["lotto"], it["quantita"], it["scorta_minima"],
@@ -248,12 +248,12 @@ def test_two_way_sync_names_and_stock():
         db.move_stock(it["id"], -3, "uso pc")
         assert _round(pc, ph) >= 1
         ph.use(); got = db.get_items()[0]
-        assert got["nome"] == "Garze sterili" and got["quantita"] == 7 and got["synced"] == 1
+        assert got["nome"] == "GARZE STERILI" and got["quantita"] == 7 and got["synced"] == 1
         # nome modificato sul telefono -> arriva sul PC
         time.sleep(0.01)
         db.update_item(got["id"], "Garze 10x10", got["categoria"], got["lotto"], got["quantita"], got["scorta_minima"],
                        "01/06/2030", "", "")
-        _round(pc, ph); pc.use(); assert db.get_items()[0]["nome"] == "Garze 10x10"
+        _round(pc, ph); pc.use(); assert db.get_items()[0]["nome"] == "GARZE 10X10"
     finally:
         os.environ["MEDISTOCK_HOME"] = _BASE
 
@@ -270,10 +270,10 @@ def test_two_way_sync_conflict_and_deletes():
         time.sleep(0.01)
         pc.use(); a = db.get_items(search="A")[0]
         db.update_item(a["id"], "A-pc", a["categoria"], "", 1, 5, "", "", "")
-        _round(pc, ph); ph.use(); assert {i["nome"] for i in db.get_items()} == {"A-pc", "B"}
+        _round(pc, ph); ph.use(); assert {i["nome"] for i in db.get_items()} == {"A-PC", "B"}
         # eliminazione sul PC -> sparisce dal telefono
         pc.use(); db.delete_item(db.get_items(search="B")[0]["id"])
-        _round(pc, ph); ph.use(); assert [i["nome"] for i in db.get_items()] == ["A-pc"]
+        _round(pc, ph); ph.use(); assert [i["nome"] for i in db.get_items()] == ["A-PC"]
         # eliminazione sul telefono -> sparisce dal PC
         db.delete_item(db.get_items()[0]["id"]); assert db.pending_count() == 1
         _round(pc, ph); pc.use(); assert db.get_items() == []
@@ -312,3 +312,15 @@ def test_providers():
     assert providers.guess_from_email("mario@gmail.com") == "Gmail"
     assert providers.guess_from_email("x@studio.it") == providers.CUSTOM
     assert providers.current("smtp.gmail.com", "465") == "Gmail"
+
+
+def test_scadenza_mese_anno_e_maiuscolo():
+    assert db.parse_date("03/2027") == "2027-03-31"
+    assert db.parse_date("2/28") == "2028-02-29"
+    assert db.parse_date("15/03/2027") == "2027-03-15"
+    assert db.fmt_date("2027-03-31") == "03/2027"
+    with pytest.raises(ValueError):
+        db.parse_date("13/2027")
+    i = db.add_item("garze sterili", lotto="ab12", ubicazione="armadio a", scadenza="06/2030")
+    it = db.get_item(i)
+    assert (it["nome"], it["lotto"], it["ubicazione"], it["scadenza"]) == ("GARZE STERILI", "AB12", "ARMADIO A", "2030-06-30")

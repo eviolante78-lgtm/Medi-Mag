@@ -158,8 +158,9 @@ class App(ctk.CTk):
         top.pack(fill="x")
         ctk.CTkLabel(top, text="Magazzino", font=("Segoe UI", 26, "bold")).pack(side="left")
         ctk.CTkButton(top, text="Esporta CSV", fg_color="#475569", width=110, command=self.export_csv).pack(side="right")
+        ctk.CTkButton(top, text="Carico / Scarico", width=130, command=self.move_selected).pack(side="right", padx=8)
         ctk.CTkButton(top, text="+ Nuovo articolo", fg_color="#16a34a", hover_color="#15803d",
-                      command=lambda: ItemDialog(self, None, self.refresh_table)).pack(side="right", padx=8)
+                      command=lambda: ItemDialog(self, None, self.refresh_table)).pack(side="right")
 
         bar = ctk.CTkFrame(f, fg_color="transparent")
         bar.pack(fill="x", pady=10)
@@ -170,8 +171,6 @@ class App(ctk.CTk):
         self.cat_var = ctk.StringVar(value="Tutti")
         ctk.CTkOptionMenu(bar, values=["Tutti"] + db.CATEGORIE, variable=self.cat_var,
                           command=lambda _: self.refresh_table()).pack(side="left", padx=10)
-        ctk.CTkButton(bar, text="Carico / Scarico", width=130, command=self.move_selected).pack(side="right")
-        ctk.CTkButton(bar, text="Modifica", width=90, fg_color="#334155", command=self.edit_selected).pack(side="right", padx=8)
 
         cols = [("nome", "Nome", 260), ("categoria", "Categoria", 140), ("lotto", "Lotto", 100), ("qta", "Qtà", 60),
                 ("min", "Min", 60), ("scad", "Scadenza", 100), ("ubic", "Ubicazione", 140), ("stato", "Stato", 160)]
@@ -187,7 +186,7 @@ class App(ctk.CTk):
         self.tree.configure(yscrollcommand=sb.set)
         sb.pack(side="right", fill="y")
         self.tree.pack(fill="both", expand=True)
-        self.tree.bind("<Double-1>", lambda e: self.edit_selected())
+        self.tree.bind("<ButtonRelease-1>", self._on_row_click)   # un clic sul prodotto apre la modifica
         ttk.Style().configure("Treeview", rowheight=28, font=("Segoe UI", 11))
 
     def refresh_table(self):
@@ -205,6 +204,14 @@ class App(ctk.CTk):
             messagebox.showinfo("Magazzino", "Seleziona prima un articolo dalla tabella.")
             return None
         return int(sel[0])
+
+    def _on_row_click(self, event):
+        if self.tree.identify_region(event.x, event.y) != "cell":
+            return   # clic sull'intestazione o sulla barra di scorrimento
+        row = self.tree.identify_row(event.y)
+        if row:
+            self.tree.selection_set(row)
+            ItemDialog(self, int(row), self.refresh_table)
 
     def edit_selected(self):
         i = self._selected_id()
@@ -489,7 +496,7 @@ def build_month_grid(parent, year, month, on_day, marks=None, selected=None):
 
 
 class DatePicker(ctk.CTkToplevel):
-    """Finestra con calendario e scorciatoie. on_pick riceve la data in gg/mm/aaaa."""
+    """Finestra con calendario e scorciatoie. on_pick riceve mese e anno (mm/aaaa)."""
 
     def __init__(self, parent, initial_iso, on_pick):
         super().__init__(parent)
@@ -528,7 +535,7 @@ class DatePicker(ctk.CTkToplevel):
         build_month_grid(self.grid_frame, self.y, self.m, lambda d: self._choose(date(self.y, self.m, d)))
 
     def _choose(self, d):
-        self.on_pick(d.strftime("%d/%m/%Y"))
+        self.on_pick(d.strftime("%m/%Y"))
         self.destroy()
 
 
@@ -552,12 +559,12 @@ class ItemDialog(_Dialog):
         ctk.CTkLabel(self, text=label).pack(anchor="w", padx=30, pady=(8, 0))
         r = ctk.CTkFrame(self, fg_color="transparent")
         r.pack(padx=30, anchor="w")
-        ctk.CTkEntry(r, textvariable=var, width=250).pack(side="left")
+        ctk.CTkEntry(r, textvariable=var, width=250, placeholder_text="es. 03/2027").pack(side="left")
         ctk.CTkButton(r, text="Calendario", width=82, fg_color="#7c3aed",
                       command=lambda: DatePicker(self, db.parse_date_safe(var.get()), var.set)).pack(side="left", padx=(8, 0))
 
     FIELDS = [("Nome *", "nome"), ("Categoria", "categoria"), ("Lotto", "lotto"), ("Quantità", "quantita"),
-              ("Scorta minima", "scorta_minima"), ("Scadenza (gg/mm/aaaa)", "scadenza"),
+              ("Scorta minima", "scorta_minima"), ("Scadenza (mm/aaaa)", "scadenza"),
               ("Ubicazione (es. Armadio A, ripiano 2)", "ubicazione"),
               ("Codice a barre (anche più codici separati da |)", "barcode"), ("Note", "note")]
 
@@ -572,14 +579,22 @@ class ItemDialog(_Dialog):
                 val = db.fmt_date(val)
             v = ctk.StringVar(value=str(val))
             self.vars[key] = v
+            if key in ("nome", "lotto", "ubicazione"):   # sempre in maiuscolo
+                v.trace_add("write", lambda *_, v=v: v.get() == v.get().upper() or v.set(v.get().upper()))
             if key == "scadenza":
                 self.row_date(label, v)
             else:
                 self.row(label, v, db.CATEGORIE if key == "categoria" else None)
         ctk.CTkButton(self, text="Salva", command=self.save).pack(pady=(20, 6))
         if item_id:
+            ctk.CTkButton(self, text="Carico / Scarico", fg_color="#475569",
+                          command=lambda: MoveDialog(parent, item_id, self._after_move)).pack(pady=(0, 6))
             ctk.CTkButton(self, text="Elimina articolo", fg_color="#ef4444", hover_color="#dc2626",
                           command=self.delete).pack()
+
+    def _after_move(self):
+        self.on_save()
+        self.destroy()
 
     def save(self):
         v = {k: x.get() for k, x in self.vars.items()}

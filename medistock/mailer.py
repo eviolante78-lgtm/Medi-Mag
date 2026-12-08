@@ -15,7 +15,7 @@ def build_email_body(alerts: dict, settings: dict) -> str:
         "MediStock - Report automatico magazzino",
         f"Ambulatorio: {settings.get('nome_ambulatorio') or '-'}",
         f"Responsabile: {settings.get('responsabile') or '-'}",
-        f"Data: {fmt_date(date.today().isoformat())}",
+        f"Data: {date.today().strftime('%d/%m/%Y')}",
         "",
     ]
     sections = [
@@ -57,7 +57,7 @@ def send_alerts(test: bool = False):
     from_addr = s.get("smtp_from") or user
     msg = MIMEMultipart()
     msg["From"], msg["To"] = from_addr, ", ".join(emails)
-    msg["Subject"] = f"[MediStock] Alert magazzino {s.get('nome_ambulatorio', '')} - {fmt_date(date.today().isoformat())}"
+    msg["Subject"] = f"[MediStock] Alert magazzino {s.get('nome_ambulatorio', '')} - {date.today().strftime('%d/%m/%Y')}"
     msg.attach(MIMEText(build_email_body(alerts, s), "plain", "utf-8"))
     try:
         port = int(s.get("smtp_port") or 587)
