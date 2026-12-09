@@ -1,5 +1,6 @@
 """Stampe PDF: giacenza completa, «in uso» del mese, rinnovo scorta. In fondo c'è lo spazio per la firma."""
 from datetime import date, datetime
+from xml.sax.saxutils import escape
 
 from . import db
 
@@ -51,11 +52,11 @@ def build_pdf(path: str, scelte: list, oggi: date = None) -> str:
     from reportlab.lib.pagesizes import A4
     from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
     from reportlab.lib.units import mm
-    from reportlab.platypus import (KeepTogether, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle)
+    from reportlab.platypus import (CondPageBreak, Flowable, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle)
 
     oggi = oggi or date.today()
-    amb = db.get_setting("nome_ambulatorio") or "Ambulatorio"
-    resp = db.get_setting("responsabile")
+    amb = escape(db.get_setting("nome_ambulatorio") or "Ambulatorio")
+    resp = escape(db.get_setting("responsabile") or "")
     st = getSampleStyleSheet()
     cella = ParagraphStyle("cella", parent=st["BodyText"], fontSize=8.5, leading=10.5)
     testa = ParagraphStyle("testa", parent=cella, textColor=colors.white, fontName="Helvetica-Bold")
@@ -65,8 +66,8 @@ def build_pdf(path: str, scelte: list, oggi: date = None) -> str:
     def tabella(intestazioni, righe, larghezze, vuoto):
         if not righe:
             return Paragraph(vuoto, cella)
-        data = [[Paragraph(h, testa) for h in intestazioni]] + \
-               [[Paragraph(str(v if v is not None else ""), cella) for v in r] for r in righe]
+        data = [[Paragraph(escape(h), testa) for h in intestazioni]] + \
+               [[Paragraph(escape(str(v if v is not None else "")), cella) for v in r] for r in righe]
         t = Table(data, colWidths=[w * mm for w in larghezze], repeatRows=1)
         t.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a8a")),
@@ -100,7 +101,18 @@ def build_pdf(path: str, scelte: list, oggi: date = None) -> str:
                    ["", ""]], colWidths=[70 * mm, 100 * mm], rowHeights=[8 * mm, 16 * mm])
     firma.setStyle(TableStyle([("LINEBELOW", (1, 1), (1, 1), 0.7, colors.black),
                                ("LINEBELOW", (0, 1), (0, 1), 0.7, colors.black), ("VALIGN", (0, 0), (-1, -1), "BOTTOM")]))
-    el += [Spacer(1, 14 * mm), KeepTogether([firma])]
+
+    class InFondo(Flowable):
+        """Occupa lo spazio rimasto e disegna la firma in fondo alla pagina."""
+        def wrap(self, aw, ah):
+            self.w, self.h = aw, ah
+            return aw, ah
+
+        def draw(self):
+            w, h = firma.wrap(self.w, self.h)
+            firma.drawOn(self.canv, 0, 0)
+
+    el += [Spacer(1, 8 * mm), CondPageBreak(45 * mm), InFondo()]
 
     def piede(canvas, doc):
         canvas.saveState()
