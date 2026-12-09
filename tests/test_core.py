@@ -356,3 +356,15 @@ def test_ubicazioni_e_larghezze_colonne():
     db.set_col_widths("movimenti", {"data": 99})
     assert db.get_col_widths("magazzino") == {"nome": 321, "lotto": 88}
     assert db.get_col_widths("movimenti") == {"data": 99} and db.get_col_widths("altra") == {}
+
+
+def test_report_pdf(tmp_path):
+    from medistock import report
+    a = db.add_item("Garze", "Materiale", "L1", 2, 10, "12/2030", "Armadio A")
+    b = db.add_item("Cerotti", "Materiale", "L2", 20, 5, "12/2030", "Armadio B")
+    db.move_stock(b, -1, "In uso (conf. 123)")
+    assert [r for r in report.righe_rinnova()]
+    out = tmp_path / "r.pdf"
+    report.build_pdf(str(out), ["giacenza", "in_uso", "rinnova"])
+    data = out.read_bytes()
+    assert data.startswith(b"%PDF") and len(data) > 1500

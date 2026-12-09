@@ -7,7 +7,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from medistock import __version__, aifa, cal, db, pairing, providers, sync
+from medistock import __version__, aifa, cal, db, pairing, providers, report, sync
 from medistock.alerts import get_alerts, item_status
 from medistock.export import export_items_csv
 from medistock.mailer import send_alerts
@@ -182,7 +182,9 @@ class App(ctk.CTk):
         ctk.CTkOptionMenu(bar, values=["Tutti"] + db.CATEGORIE, variable=self.cat_var,
                           command=lambda _: self.refresh_table()).pack(side="left", padx=10)
         # i tre pulsanti stanno sulla stessa riga di ricerca e filtro «Tutti»
-        ctk.CTkButton(bar, text="Esporta CSV", fg_color="#475569", width=110, command=self.export_csv).pack(side="right")
+        ctk.CTkButton(bar, text="Stampa", fg_color="#0f766e", hover_color="#115e59", width=90,
+                      command=lambda: PrintDialog(self)).pack(side="right")
+        ctk.CTkButton(bar, text="Esporta CSV", fg_color="#475569", width=110, command=self.export_csv).pack(side="right", padx=(0, 8))
         ctk.CTkButton(bar, text="Carico / Scarico", width=130, command=self.move_selected).pack(side="right", padx=8)
         ctk.CTkButton(bar, text="+ Nuovo articolo", fg_color="#16a34a", hover_color="#15803d",
                       command=lambda: ItemDialog(self, None, self.refresh_table)).pack(side="right")
@@ -737,12 +739,26 @@ class MoveDialog(_Dialog):
         ctk.CTkLabel(self, text=f"{it['nome']}\nGiacenza attuale: {it['quantita']}",
                      font=("Segoe UI", 15, "bold")).pack(pady=14)
         self.tipo = ctk.StringVar(value="Scarico")
-        ctk.CTkSegmentedButton(self, values=["Carico", "Scarico"], variable=self.tipo).pack()
+        sel = ctk.CTkFrame(self, fg_color="transparent", height=1)
+        sel.pack()
+        self._tb = {}
+        for nome in ("Carico", "Scarico"):   # due pulsanti separati (il controllo segmentato mostrava una linea verticale)
+            b = ctk.CTkButton(sel, text=nome, width=110, command=lambda n=nome: self._set_tipo(n))
+            b.pack(side="left", padx=4)
+            self._tb[nome] = b
+        self._set_tipo("Scarico")
         self.qta, self.motivo, self.op = ctk.StringVar(value="1"), ctk.StringVar(), ctk.StringVar(value=db.get_setting("responsabile"))
         self.row("Quantità", self.qta)
         self.row("Motivo (es. consegna fornitore, uso ambulatorio)", self.motivo)
         self.row("Operatore", self.op)
         ctk.CTkButton(self, text="Registra", command=self.save).pack(pady=20)
+
+    def _set_tipo(self, nome):
+        self.tipo.set(nome)
+        for n, b in self._tb.items():
+            on = n == nome
+            b.configure(fg_color="#2563eb" if on else "#cbd5e1", hover_color="#1d4ed8" if on else "#94a3b8",
+                        text_color="#ffffff" if on else "#0f172a")
 
     def save(self):
         try:
@@ -755,3 +771,44 @@ class MoveDialog(_Dialog):
             return
         self.on_save()
         self.destroy()
+
+
+class PrintDialog(_Dialog):
+    """Scelta di cosa stampare (elenco con caselle da spuntare) e creazione del PDF."""
+    def __init__(self, parent):
+        super().__init__(parent, "Stampa", "440x400")
+        ctk.CTkLabel(self, text="Cosa vuoi stampare?", font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=30, pady=(20, 8))
+        self.checks = {}
+        desc = {"giacenza": "Giacenza completa\nTutti gli articoli con quantità, scadenza e ubicazione",
+                "in_uso": "In uso nel mese corrente\nProdotti segnati «in uso» dal primo del mese",
+                "rinnova": "Rinnova scorta\nMateriale mancante per raggiungere la scorta minima"}
+        for key in report.SEZIONI:
+            v = ctk.BooleanVar(value=key == "giacenza")
+            ctk.CTkCheckBox(self, text=desc[key], variable=v, font=("Segoe UI", 13)).pack(anchor="w", padx=30, pady=8)
+            self.checks[key] = v
+        ctk.CTkLabel(self, text="Il PDF finisce con lo spazio per data e firma.", font=("Segoe UI", 12),
+                     text_color="#475569").pack(anchor="w", padx=30, pady=(8, 0))
+        bt = ctk.CTkFrame(self, fg_color="transparent", height=1)
+        bt.pack(pady=18)
+        ctk.CTkButton(bt, text="Crea PDF", width=120, command=self.crea).pack(side="left", padx=4)
+        ctk.CTkButton(bt, text="Annulla", width=100, fg_color="#94a3b8", command=self.destroy).pack(side="left", padx=4)
+
+    def crea(self):
+        scelte = [k for k, v in self.checks.items() if v.get()]
+        if not scelte:
+            messagebox.showwarning("Stampa", "Spunta almeno una voce.", parent=self)
+            return
+        path = filedialog.asksaveasfilename(parent=self, defaultextension=".pdf", filetypes=[("PDF", "*.pdf")],
+                                            initialfile=f"stampa-magazzino-{date.today():%Y-%m-%d}.pdf")
+        if not path:
+            return
+        try:
+            report.build_pdf(path, scelte)
+        except Exception as e:
+            messagebox.showerror("Stampa", f"PDF non creato: {e}", parent=self)
+            return
+        self.destroy()
+        try:
+            os.startfile(path)   # si apre nel lettore PDF predefinito, da dove si stampa
+        except Exception:
+            messagebox.showinfo("Stampa", f"PDF creato:\n{path}")
