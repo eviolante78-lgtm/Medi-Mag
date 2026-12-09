@@ -16,7 +16,7 @@ jobs:
       - run: pip install -r requirements.txt -r requirements-dev.txt
       - run: python -m pytest -q tests
       - name: PyInstaller (cartella)
-        run: pyinstaller --onedir --windowed --noconfirm --name MediStock --icon assets/icon.ico --add-data "assets/icon.ico;assets" --collect-all customtkinter --collect-all qrcode --add-data "medistock/data;medistock/data" --hidden-import PIL.ImageTk main.py
+        run: pyinstaller --onedir --windowed --noconfirm --name MediStock --icon assets/icon.ico --add-data "assets/icon.ico;assets" --collect-all customtkinter --collect-all qrcode --collect-all reportlab --add-data "medistock/data;medistock/data" --hidden-import PIL.ImageTk main.py
       - name: Installer (Inno Setup)
         shell: pwsh
         run: |
